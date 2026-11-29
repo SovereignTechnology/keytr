@@ -35,6 +35,8 @@ describe('npk1 events', () => {
   })
 
   it.each([
+    ['missing rp', (t: string[][]) => t.filter(x => x[0] !== 'rp')],
+    ['duplicate rp', (t: string[][]) => [...t, ['rp', v.rp_id]]],
     ['padded credential', (t: string[][]) => t.map(x => x[0] === 'credential' ? ['credential', 'qqqqqqqqqqqqqqqqqqqqqg=='] : x[0] === 'd' ? ['d', 'qqqqqqqqqqqqqqqqqqqqqg==:key'] : x)],
     ['v', (t: string[][]) => [...t, ['v', '1']]],
     ['d mismatch', (t: string[][]) => t.map(x => x[0] === 'd' ? ['d', 'qqqqqqqqqqqqqqqqqqqqqg:seed'] : x)],
@@ -53,7 +55,7 @@ describe('npk1 events', () => {
     expect(() => verifyNpkEvent({ ...event, sig: '0'.repeat(128) }, expected)).toThrow(/signature/)
   })
 
-  it('is rejected by the v1 event parser, so v1 clients never read it as an nsec event', () => {
+  it('rejects the stored-record kind when explicitly passed to the v1 parser', () => {
     expect(() => parseKeytrEvent(signed())).toThrow(/kind 31777/)
   })
 })

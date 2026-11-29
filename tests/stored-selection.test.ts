@@ -28,6 +28,6 @@ it('prefers an eligible vault over a newer immutable key record', async () => {
   vi.mocked(discoverStoredPasskey).mockResolvedValue({ credentialId, userHandle:new Uint8Array([0x4e,0x50,0x4b,1,2,...hexToBytes(v.author)]), prfOutput:hexToBytes(v.prf_output) } as any)
   const old = encryptNpkRecord({ type:'vault', plaintext:new TextEncoder().encode(JSON.stringify({ accounts:[{kind:'key',secret:vectors.relay.signed_event.secret_key}] })), keyMaterial:hexToBytes(v.prf_output), rpId:v.rp_id, author:v.author, credentialId })
   const id = Buffer.from(credentialId).toString('base64url')
-  state.events = [finalizeEvent({ kind:31778, created_at:1, tags:[['d',`${id}:vault`]], content:Buffer.from(old).toString('base64') },sk), finalizeEvent({ kind:31778, created_at:2, tags:[['d',`${id}:key`]], content:v.record_base64 },sk)]
+  state.events = [finalizeEvent({ kind:31778, created_at:1, tags:[['d',`${id}:vault`], ['rp',v.rp_id]], content:Buffer.from(old).toString('base64') },sk), finalizeEvent({ kind:31778, created_at:2, tags:[['d',`${id}:key`], ['rp',v.rp_id]], content:v.record_base64 },sk)]
   expect((await discoverStored([], {rpId:v.rp_id})).secret.type).toBe('vault')
 })

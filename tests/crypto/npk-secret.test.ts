@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
+vi.mock('@scure/bip39', { spy: true })
+import * as bip39 from '@scure/bip39'
 import { mnemonicToEntropy } from '@scure/bip39'
 import { wordlist } from '@scure/bip39/wordlists/english.js'
 import { getPublicKey } from 'nostr-tools/pure'
@@ -67,6 +69,12 @@ describe('vault secrets', () => {
     expect(keys.filter(k => k.default).map(k => k.path)).toEqual(["m/44'/1237'/0'/0/3"])
     // The two account layouts give different keys; the path decides, never the position.
     expect(keys[1].pubkey).not.toBe(keys[2].pubkey)
+  })
+
+  it('derives the BIP-39 seed once for multiple vault accounts', () => {
+    vi.mocked(bip39.mnemonicToSeedSync).mockClear()
+    expect(npkSecretKeys(secret)).toHaveLength(4)
+    expect(bip39.mnemonicToSeedSync).toHaveBeenCalledOnce()
   })
 
   it('round trips, preserving unknown kinds, ext and unknown fields byte for byte', () => {

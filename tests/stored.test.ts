@@ -115,7 +115,9 @@ describe('discoverStored', () => {
 
   it('opens a keytr v1 record for a 32-byte handle with "keytr-v1"', async () => {
     discovered(hexToBytes(author))
-    vi.mocked(fetchKeytrEvents).mockResolvedValue([v1Event()])
+    const latest = v1Event()
+    const older = finalizeEvent({ ...latest, created_at: latest.created_at - 1, content: 'old' }, secretKey)
+    vi.mocked(fetchKeytrEvents).mockResolvedValue([older, latest])
     vi.mocked(authenticatePrf).mockResolvedValue(legacyPrf.slice())
     const result = await discoverStored(relays, { rpId })
     expect(result).toEqual({ format: 'keytr-v1', secret: { type: 'key', secretKey }, author, credentialId })

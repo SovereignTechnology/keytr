@@ -6,11 +6,11 @@ import { buildPayloadEvent, parsePayloadEvent, verifyPayloadEvent, payloadDTag }
 import { setupPayload, unlockPayload, discoverPayload } from '../src/payload.js'
 import { registerPasskey } from '../src/webauthn/register.js'
 import { authenticatePasskey, discoverPasskey } from '../src/webauthn/authenticate.js'
-import { fetchKeytrEvents } from '../src/nostr/relay.js'
+import { fetchPayloadEvents } from '../src/nostr/relay.js'
 
 vi.mock('../src/webauthn/register.js', () => ({ registerPasskey: vi.fn() }))
 vi.mock('../src/webauthn/authenticate.js', () => ({ authenticatePasskey: vi.fn(), kihAuthenticatePasskey: vi.fn(), discoverPasskey: vi.fn() }))
-vi.mock('../src/nostr/relay.js', () => ({ fetchKeytrEvents: vi.fn() }))
+vi.mock('../src/nostr/relay.js', () => ({ fetchKeytrEvents: vi.fn(), fetchPayloadEvents: vi.fn() }))
 const secret = new Uint8Array(32).fill(1)
 const pubkey = getPublicKey(secret)
 const credentialId = new Uint8Array([1, 2, 3])
@@ -27,6 +27,8 @@ beforeEach(() => vi.resetAllMocks())
 describe('typed payload event', () => {
   it('builds, parses and verifies a separate coordinate', () => {
     const event = makeEvent()
+    expect(event.kind).toBe(31779)
+    expect(() => parsePayloadEvent({ ...event, kind: 31777 })).toThrow()
     expect(parsePayloadEvent(event)).toMatchObject(context)
     expect(payloadDTag(context)).toBe('AQID:vault:org.example.vault.v1')
     expect(verifyPayloadEvent(event, context).encryptedBlob).toBe(event.content)
@@ -51,10 +53,12 @@ describe('typed payload event', () => {
 })
 
 describe('typed payload flows', () => {
-  it('sets up a vault without returning PRF material', async () => {
+  it('reuses the existing credential for a vault without registering a passkey', async () => {
     const material = key.slice()
-    vi.mocked(registerPasskey).mockResolvedValue({ credential, keyMaterial: material })
-    const bundle = await setupPayload(payload, { ...context, userName: 'test', userDisplayName: 'Test' })
+    vi.mocked(authenticatePasskey).mockResolvedValue(material)
+    const bundle = await setupPayload(payload, { ...context, credential })
+    expect(authenticatePasskey).toHaveBeenCalledWith(expect.objectContaining({ credentialId, rpId: credential.rpId }))
+    expect(registerPasskey).not.toHaveBeenCalled()
     expect(bundle.eventTemplate.tags).toContainEqual(['type', 'vault'])
     expect(material.every(n => n === 0)).toBe(true)
   })
@@ -72,19 +76,19 @@ describe('typed payload flows', () => {
     vi.mocked(discoverPasskey).mockResolvedValue({ credentialId, pubkey, mode: 'prf', keyMaterial: material })
     const newest = makeEvent()
     const older = finalizeEvent({ ...newest, created_at: newest.created_at - 1 }, secret)
-    vi.mocked(fetchKeytrEvents).mockResolvedValue([older, newest])
+    vi.mocked(fetchPayloadEvents).mockResolvedValue([older, newest])
     expect(await discoverPayload(['wss://example.com'], context)).toEqual({ payload, pubkey })
     expect(material.every(n => n === 0)).toBe(true)
   })
   it.each(['missing', 'network', 'legacy', 'corrupt'] as const)('clears material on %s failure without downgrade', async failure => {
     const material = key.slice()
     vi.mocked(discoverPasskey).mockResolvedValue({ credentialId, pubkey, mode: failure === 'legacy' ? 'kih' : 'prf', keyMaterial: material })
-    if (failure === 'network') vi.mocked(fetchKeytrEvents).mockRejectedValue(new Error('offline'))
+    if (failure === 'network') vi.mocked(fetchPayloadEvents).mockRejectedValue(new Error('offline'))
     else if (failure === 'corrupt') {
       const old = makeEvent()
       const newer = finalizeEvent({ ...old, created_at: old.created_at + 1, content: old.content.slice(0, -4) + 'AAAA' }, secret)
-      vi.mocked(fetchKeytrEvents).mockResolvedValue([old, newer])
-    } else vi.mocked(fetchKeytrEvents).mockResolvedValue([])
+      vi.mocked(fetchPayloadEvents).mockResolvedValue([old, newer])
+    } else vi.mocked(fetchPayloadEvents).mockResolvedValue([])
     await expect(discoverPayload(['wss://example.com'], context)).rejects.toThrow()
     expect(material.every(n => n === 0)).toBe(true)
   })
@@ -97,6 +101,7 @@ it('skips typed events in the existing private-key login API before prompting', 
 })
 
 it('rejects an invalid setup before creating a credential', async () => {
-  await expect(setupPayload(new Uint8Array(), { ...context, userName: 'test', userDisplayName: 'Test' })).rejects.toThrow()
+  await expect(setupPayload(new Uint8Array(), { ...context, credential })).rejects.toThrow()
+  expect(authenticatePasskey).not.toHaveBeenCalled()
   expect(registerPasskey).not.toHaveBeenCalled()
 })
