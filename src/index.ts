@@ -316,6 +316,7 @@ export async function loginWithKeytr(events: {
 
 /** Options for the unified setup flow */
 export interface SetupOptions {
+  excludeCredentials?: RegisterOptions['excludeCredentials']
   rpId?: string
   rpName?: string
   userName: string
@@ -354,6 +355,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
   const { credential, keyMaterial } = await strategy.register({
     rpId: options.rpId,
     rpName: options.rpName,
+    excludeCredentials: options.excludeCredentials,
     userName: options.userName,
     userDisplayName: options.userDisplayName,
     pubkey,
@@ -464,7 +466,7 @@ export async function discover(
 
 // Draft typed PRF recovery: explicit APIs leave the existing nsec flows unchanged.
 export { encryptPayload, decryptPayload, PAYLOAD_VERSION, MAX_PAYLOAD_BYTES, type PayloadType, type PayloadContext, type EncryptPayloadOptions, type DecryptPayloadOptions } from './crypto/payload.js'
-export { buildPayloadEvent, parsePayloadEvent, verifyPayloadEvent, payloadDTag } from './nostr/payload.js'
+export { PAYLOAD_EVENT_KIND, buildPayloadEvent, parsePayloadEvent, verifyPayloadEvent, payloadDTag } from './nostr/payload.js'
 export { setupPayload, unlockPayload, discoverPayload } from './payload.js'
 
 // Passkey-held Nostr keys (npk1 stored records, tagged handles): opt-in APIs next to v1.

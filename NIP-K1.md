@@ -325,4 +325,4 @@ An opt-in [typed seed and vault recovery proposal](docs/typed-recovery.md) adds 
 
 ## Passkey-held Nostr keys
 
-The [Passkey-held Nostr keys](<SPEC_URL>) proposal treats this NIP's v1 records and 32-byte handles as a legacy stored format and adds tagged handles and an `npk1` record. keytr supports both without changing this document; see [Passkey key modes](docs/passkey-key-modes.md).
+The [Passkey-held Nostr keys](https://github.com/nostr-wot/nips/blob/proposal/passkey-held-keys/XX.md) proposal treats this NIP's v1 records and 32-byte handles as a legacy stored format and adds tagged handles and an `npk1` record. keytr supports both without changing this document; see [Passkey key modes](docs/passkey-key-modes.md).

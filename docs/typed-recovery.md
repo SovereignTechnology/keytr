@@ -8,7 +8,7 @@ A wallet may need to restore a seed with derivation paths, or an entire multi-ac
 
 ## Wire format
 
-The event remains kind 31777, with these mandatory tags exactly once:
+Typed events use provisional kind 31779 so released clients querying kind 31777 only receive legacy records. Each mandatory tag appears once.
 
 | Tag | Value |
 |---|---|
@@ -41,9 +41,7 @@ const payload = new TextEncoder().encode(JSON.stringify(myVault))
 try {
   const { eventTemplate } = await setupPayload(payload, {
     pubkey: getPublicKey(authorSecret),
-    userName: 'alice',
-    userDisplayName: 'Alice',
-    rpId: 'example.com', // must be usable from this client's origin
+    credential, // the credential returned by setup() for this author
     payloadType: 'vault',
     schema: 'org.example.vault.v1',
   })
@@ -55,7 +53,7 @@ try {
 }
 ```
 
-`setupPayload` registers a passkey and returns an unsigned template. It does not sign, publish or persist application state. Reuse `encryptPayload` and `buildPayloadEvent` with an existing credential and a fresh PRF assertion to update its snapshot. A new setup call creates a new credential. Validate application data before prompting, and handle publication failure without deleting local keys or claiming that recovery was saved.
+Each call to `setupPayload` requests a fresh assertion for the supplied v1 credential and returns an unsigned template. Registering a discoverable passkey again with the same RP and user handle can replace the existing passkey and permanently strand its encrypted records. When registration is needed, pass known credential descriptors in `excludeCredentials`. Validate application data before prompting, and handle publication failure without deleting local keys or claiming that recovery was saved.
 
 ## Recovering on another device
 

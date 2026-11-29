@@ -3,6 +3,8 @@ import type { Filter } from 'nostr-tools/filter'
 import { Relay } from 'nostr-tools/relay'
 import type { Event } from 'nostr-tools/core'
 import { KEYTR_EVENT_KIND } from '../types.js'
+import { NPK_EVENT_KIND } from './npk.js'
+import { PAYLOAD_EVENT_KIND } from './payload.js'
 import { RelayError } from '../errors.js'
 
 /** Options for relay operations */
@@ -58,10 +60,14 @@ export async function fetchKeytrEvents(pubkey: string, relayUrls: string[], opti
   return fetchEvents([{ kinds: [KEYTR_EVENT_KIND], authors: [pubkey] }], relayUrls, options)
 }
 
+export function fetchPayloadEvents(pubkey: string, coordinate: string, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
+  return fetchEvents([{ kinds: [PAYLOAD_EVENT_KIND], authors: [pubkey], '#d': [coordinate] }], relayUrls, options)
+}
+
 export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
   const id = base64urlnopad.encode(credentialId)
   return fetchEvents([
-    { kinds: [31778], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] },
+    { kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] },
     { kinds: [KEYTR_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`, `${id}:seed`] },
   ], relayUrls, options)
 }

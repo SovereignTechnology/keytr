@@ -91,6 +91,7 @@ async function createPrfPasskey(
       userVerification: 'required',
     },
     timeout: options.timeout ?? 120000,
+    excludeCredentials: options.excludeCredentials,
     extensions: prfRegistrationExtension(prfInput),
   }
 
@@ -115,6 +116,7 @@ async function createPrfPasskey(
   const extensionResults = cred.getClientExtensionResults()
 
   if ((extensionResults as any)?.prf?.enabled === false) {
+    await signalUnknownCredential(rpId, new Uint8Array(cred.rawId))
     throw new PrfNotSupportedError('PRF is disabled for this credential')
   }
 

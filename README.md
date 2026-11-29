@@ -31,7 +31,7 @@ Applications can use the proposed `setupPayload`, `unlockPayload` and `discoverP
 
 ## Passkey-held Nostr keys (draft)
 
-`setupStored()` and `discoverStored()` read and write the stored-mode format of the [Passkey-held Nostr keys](<SPEC_URL>) proposal (`npk1`): tagged handles and records holding a key, a seed or a vault. Passkeys that derive their key directly, or that keytr cannot identify, are refused with `PasskeyModeError` instead of becoming a new empty identity. See [Passkey key modes](docs/passkey-key-modes.md).
+`setupStored()` and `discoverStored()` read and write the stored-mode format of the [Passkey-held Nostr keys](https://github.com/nostr-wot/nips/blob/proposal/passkey-held-keys/XX.md) proposal (`npk1`): tagged handles and records holding a key, a seed or a vault. Passkeys that derive their key directly, or that keytr cannot identify, are refused with `PasskeyModeError` instead of becoming a new empty identity. See [Passkey key modes](docs/passkey-key-modes.md).
 
 ## Install
 

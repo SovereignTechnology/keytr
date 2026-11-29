@@ -23,8 +23,9 @@ import { fetchKeytrEvents, fetchStoredEvents, type RelayOptions } from './nostr/
 /** Throw unless `author` is one of the secret's importable keys. */
 function assertAuthor(secret: NpkSecret, author: string): void {
   const keys = npkSecretKeys(secret)
-  keys.forEach(k => safeZero(k.secretKey))
-  if (!keys.some(k => k.pubkey === author)) throw new KeytrError('Record author is not one of the stored secret\'s keys')
+  keys.forEach((k) => safeZero(k.secretKey))
+  if (!keys.some((k) => k.pubkey === author))
+    throw new KeytrError("Record author is not one of the stored secret's keys")
 }
 
 /**
@@ -64,12 +65,21 @@ export function decryptStoredSecret(options: {
 export async function setupStored(
   secret: NpkSecret,
   options: Omit<RegisterOptions, 'pubkey'>
-): Promise<{ credential: KeytrCredential; author: string; record: Uint8Array; event: ReturnType<typeof finalizeEvent> }> {
-  if (secret.type === 'seed') secret = { type: 'vault', vault: { seed: secret.seed, accounts: [{ kind: 'derived', path: "m/44'/1237'/0'/0/0" }] } }
+): Promise<{
+  credential: KeytrCredential
+  author: string
+  record: Uint8Array
+  event: ReturnType<typeof finalizeEvent>
+}> {
+  if (secret.type === 'seed')
+    secret = {
+      type: 'vault',
+      vault: { seed: secret.seed, accounts: [{ kind: 'derived', path: "m/44'/1237'/0'/0/0" }] },
+    }
   const plaintext = encodeNpkSecret(secret) // validates and checks the size before the prompt
   const keys = npkSecretKeys(secret)
-  const chosen = keys.find(k => k.default) ?? keys[0]
-  keys.forEach(k => k !== chosen && safeZero(k.secretKey))
+  const chosen = keys.find((k) => k.default) ?? keys[0]
+  keys.forEach((k) => k !== chosen && safeZero(k.secretKey))
   try {
     if (!chosen) throw new KeytrError('The vault has no importable account to use as author')
     const author = chosen.pubkey
@@ -117,23 +127,43 @@ export async function discoverStored(
   const auth = { credentialId, rpId, timeout: options.timeout }
   try {
     const handle = classifyHandle(userHandle)
-    if (handle.mode === 'derived') throw new PasskeyModeError('derived', `parameter set ${handle.parameterSet}`)
+    if (handle.mode === 'derived')
+      throw new PasskeyModeError('derived', `parameter set ${handle.parameterSet}`)
     if (handle.mode === 'unsupported') throw new PasskeyModeError('unsupported')
     if (handle.mode === 'unknown') throw new PasskeyModeError('unknown')
-    if (handle.legacy === 'key-in-handle') throw new PasskeyModeError('unsupported', 'legacy key-in-handle passkey: use discover() and migrateFromKih()')
+    if (handle.legacy === 'key-in-handle')
+      throw new PasskeyModeError(
+        'unsupported',
+        'legacy key-in-handle passkey: use discover() and migrateFromKih()'
+      )
 
     const { author } = handle
-    const events = handle.legacy === 'raw-pubkey'
-      ? await fetchKeytrEvents(author, relays, options.relayOptions)
-      : await fetchStoredEvents(author, credentialId, relays, options.relayOptions)
+    const events =
+      handle.legacy === 'raw-pubkey'
+        ? await fetchKeytrEvents(author, relays, options.relayOptions)
+        : await fetchStoredEvents(author, credentialId, relays, options.relayOptions)
 
     if (handle.legacy === 'raw-pubkey') {
       const d = base64url.encode(credentialId)
-      const v1 = events.find(e => e.tags.some(t => t[0] === 'd' && t[1] === d) && e.tags.some(t => t[0] === 'v' && t[1] === String(KEYTR_VERSION)))
-      if (!v1) throw new PasskeyModeError('unknown', '32-byte handle with no keytr v1 record; a v4 payload opens with discoverPayload()')
+      const v1 = events
+        .filter(
+          (e) =>
+            e.tags.some((t) => t[0] === 'd' && t[1] === d) &&
+            e.tags.some((t) => t[0] === 'v' && t[1] === String(KEYTR_VERSION))
+        )
+        .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))[0]
+      if (!v1)
+        throw new PasskeyModeError(
+          'unknown',
+          '32-byte handle with no keytr v1 record; a v4 payload opens with discoverPayload()'
+        )
       const keyMaterial = await authenticatePrf(auth, PRF_SALT)
       try {
-        const secretKey = decryptNsec({ encryptedBlob: parseKeytrEvent(v1).encryptedBlob, keyMaterial, credentialId })
+        const secretKey = decryptNsec({
+          encryptedBlob: parseKeytrEvent(v1).encryptedBlob,
+          keyMaterial,
+          credentialId,
+        })
         if (nsecToHexPubkey(secretKey) !== author) {
           safeZero(secretKey)
           throw new KeytrError('Decrypted nsec does not match event author pubkey - possible tampering')
@@ -145,24 +175,39 @@ export async function discoverStored(
     }
 
     // Select signed vault coordinates before decoding; a malformed latest vault must not roll back.
-    const eligible = events.flatMap(event => {
-      try { return [{ event, type: eligibleNpkEvent(event, { author, rpId, credentialId }) }] } catch { return [] }
-    }).sort((a, b) => b.event.created_at - a.event.created_at || a.event.id.localeCompare(b.event.id))
-    const newestVault = eligible.find(e => e.type === 'vault')
-    const candidates = [...(newestVault ? [newestVault] : []), ...eligible.filter(e => e.type !== 'vault')]
-    if (!candidates.length) throw new PasskeyModeError('record-not-found', `credential ${base64url.encode(credentialId)}`)
-    const keyMaterial = prfOutput?.slice() ?? await authenticatePrf(auth, NPK_STORE_PRF_INPUT)
+    const eligible = events
+      .flatMap((event) => {
+        try {
+          return [{ event, type: eligibleNpkEvent(event, { author, rpId, credentialId }) }]
+        } catch {
+          return []
+        }
+      })
+      .sort((a, b) => b.event.created_at - a.event.created_at || a.event.id.localeCompare(b.event.id))
+    const newestVault = eligible.find((e) => e.type === 'vault')
+    const candidates = [...(newestVault ? [newestVault] : []), ...eligible.filter((e) => e.type !== 'vault')]
+    if (!candidates.length)
+      throw new PasskeyModeError('record-not-found', `credential ${base64url.encode(credentialId)}`)
+    const keyMaterial = prfOutput?.slice() ?? (await authenticatePrf(auth, NPK_STORE_PRF_INPUT))
     try {
       let failure: unknown
       const warnings: string[] = []
       for (const { event } of candidates) {
         try {
           const { record } = verifyNpkEvent(event, { author, rpId, credentialId })
-          return { format: 'npk1', secret: decryptStoredSecret({ record, keyMaterial, rpId, author, credentialId }), author, credentialId, warnings }
-        } catch (err) { failure = err; warnings.push('A recovery copy could not be opened; check for possible tampering.') }
+          return {
+            format: 'npk1',
+            secret: decryptStoredSecret({ record, keyMaterial, rpId, author, credentialId }),
+            author,
+            credentialId,
+            warnings,
+          }
+        } catch (err) {
+          failure = err
+          warnings.push('A recovery copy could not be opened; check for possible tampering.')
+        }
       }
       throw failure
-
     } finally {
       safeZero(keyMaterial)
     }

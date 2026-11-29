@@ -45,7 +45,7 @@ export async function authenticatePrf(
     allowCredentials: [
       {
         type: 'public-key',
-        id: credentialId.buffer as ArrayBuffer,
+        id: Uint8Array.from(credentialId).buffer,
         transports: transports ?? [],
       },
     ],
