@@ -1,14 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { base64url } from '@scure/base'
 import { finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure'
 import { registerStoredPasskey } from '../src/webauthn/register.js'
 import { authenticatePrf, discoverStoredPasskey } from '../src/webauthn/authenticate.js'
 import { fetchKeytrEvents, fetchStoredEvents } from '../src/nostr/relay.js'
-import { setupStored, discoverStored } from '../src/stored.js'
+import { setupStored, discoverStored, updateStoredVault } from '../src/stored.js'
 import { buildStoredHandle } from '../src/webauthn/handle.js'
 import { buildNpkEvent } from '../src/nostr/npk.js'
-import { encryptNpkRecord, NPK_STORE_PRF_INPUT } from '../src/crypto/npk.js'
+import { encryptNpkRecord, decryptNpkRecord, NPK_STORE_PRF_INPUT } from '../src/crypto/npk.js'
+import { npkSecretKeys, type NpkSecret } from '../src/crypto/npk-secret.js'
 import { encryptNsec } from '../src/crypto/encrypt.js'
 import { buildKeytrEvent } from '../src/nostr/event.js'
 import { PRF_SALT } from '../src/types.js'
@@ -33,6 +34,17 @@ const user = { userName: 'a', userDisplayName: 'A', rpId }
 
 function npkEvent(createdAt: number, prf = storePrf) {
   const record = encryptNpkRecord({ type: 'key', plaintext: secretKey, keyMaterial: prf, rpId, author, credentialId })
+  return finalizeEvent({ ...buildNpkEvent({ record, credentialId, rpId }), created_at: createdAt }, secretKey)
+}
+
+/** A vault whose author account is the test key, plus `extra` key accounts (repeated-byte secrets). */
+function vaultOf(...extra: string[]) {
+  return { accounts: [{ kind: 'key', secret: '01'.repeat(32) }, ...extra.map(secret => ({ kind: 'key', secret }))] }
+}
+
+function vaultEvent(vault: object, createdAt: number) {
+  const plaintext = new TextEncoder().encode(JSON.stringify(vault))
+  const record = encryptNpkRecord({ type: 'vault', plaintext, keyMaterial: storePrf, rpId, author, credentialId })
   return finalizeEvent({ ...buildNpkEvent({ record, credentialId, rpId }), created_at: createdAt }, secretKey)
 }
 
@@ -70,8 +82,24 @@ describe('setupStored', () => {
     discovered(buildStoredHandle(author), storePrf.slice())
     vi.mocked(fetchStoredEvents).mockResolvedValue([bundle.event])
     const login = await discoverStored(relays, { rpId })
-    expect(login).toMatchObject({ format: 'npk1', author, credentialId, warnings: [] })
+    expect(login).toMatchObject({ format: 'npk1', author, credentialId, rpId, createdAt: bundle.event.created_at, warnings: [] })
     expect(login.secret).toEqual({ type: 'key', secretKey })
+  })
+
+  it('fixes the record type before the passkey prompt', async () => {
+    const vault = vaultOf('02'.repeat(32))
+    const secret: NpkSecret = { type: 'vault', vault }
+    vi.mocked(registerStoredPasskey).mockImplementation(async () => {
+      // The caller's object changes while the prompt is open.
+      ;(secret as any).type = 'key'
+      ;(secret as any).secretKey = new Uint8Array(32).fill(3)
+      return { credential, keyMaterial: storePrf.slice() }
+    })
+    const bundle = await setupStored(secret, user)
+    expect(bundle.record[4]).toBe(0x03)
+    const opened = decryptNpkRecord({ record: bundle.record, keyMaterial: storePrf, rpId, author, credentialId })
+    expect(opened.type).toBe('vault')
+    expect(JSON.parse(new TextDecoder().decode(opened.plaintext))).toEqual(vault)
   })
 
   it("uses the vault's default account as author", async () => {
@@ -94,7 +122,7 @@ describe('discoverStored', () => {
     discovered(buildStoredHandle(author))
     vi.mocked(fetchStoredEvents).mockResolvedValue([npkEvent(1000), npkEvent(2000), v1Event()])
     const result = await discoverStored(relays, { rpId })
-    expect(result).toEqual({ format: 'npk1', secret: { type: 'key', secretKey }, author, credentialId, warnings: [] })
+    expect(result).toEqual({ format: 'npk1', secret: { type: 'key', secretKey }, author, credentialId, rpId, createdAt: 2000, warnings: [] })
     expect(fetchStoredEvents).toHaveBeenCalledWith(author, credentialId, relays, undefined)
     expect(authenticatePrf).not.toHaveBeenCalled()
   })
@@ -127,7 +155,7 @@ describe('discoverStored', () => {
     vi.mocked(fetchKeytrEvents).mockResolvedValue([older, latest])
     vi.mocked(authenticatePrf).mockResolvedValue(legacyPrf.slice())
     const result = await discoverStored(relays, { rpId })
-    expect(result).toEqual({ format: 'keytr-v1', secret: { type: 'key', secretKey }, author, credentialId })
+    expect(result).toEqual({ format: 'keytr-v1', secret: { type: 'key', secretKey }, author, credentialId, rpId })
     expect(authenticatePrf).toHaveBeenCalledWith(expect.objectContaining({ credentialId, rpId }), PRF_SALT)
   })
 
@@ -160,3 +188,93 @@ it('loginWithKeytr skips npk1 events before prompting', async () => {
   await expect(loginWithKeytr([npkEvent(1000)])).rejects.toThrow('No matching passkey')
   expect(authenticatePasskey).not.toHaveBeenCalled()
 })
+
+describe('stored records on kind 31777', () => {
+  it('are never read, even when a relay returns one', async () => {
+    discovered(buildStoredHandle(author))
+    const record = encryptNpkRecord({ type: 'key', plaintext: secretKey, keyMaterial: storePrf, rpId, author, credentialId })
+    const id = base64url.encode(credentialId).replace(/=+$/, '')
+    const legacy = finalizeEvent({ kind: 31777, created_at: 1000, content: Buffer.from(record).toString('base64'), tags: [['d', `${id}:key`], ['rp', rpId], ['v', 'npk1']] }, secretKey)
+    vi.mocked(fetchStoredEvents).mockResolvedValue([legacy])
+    await expect(discoverStored(relays, { rpId })).rejects.toMatchObject({ reason: 'record-not-found' })
+    expect(authenticatePrf).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateStoredVault', () => {
+  const now = 1_800_000_000
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now * 1000) })
+  afterEach(() => { vi.useRealTimers() })
+
+  async function login(events: ReturnType<typeof finalizeEvent>[]) {
+    discovered(buildStoredHandle(author))
+    vi.mocked(fetchStoredEvents).mockResolvedValue(events)
+    return discoverStored(relays, { rpId })
+  }
+
+  it('writes a newer vault for the same passkey with one targeted assertion and no registration', async () => {
+    const previous = await login([vaultEvent(vaultOf(), now - 60)])
+    expect(previous.createdAt).toBe(now - 60)
+    const material = storePrf.slice()
+    vi.mocked(authenticatePrf).mockResolvedValue(material)
+    const next = vaultOf('02'.repeat(32))
+    const { event, record } = await updateStoredVault(next, previous)
+    expect(registerStoredPasskey).not.toHaveBeenCalled()
+    expect(authenticatePrf).toHaveBeenCalledOnce()
+    expect(authenticatePrf).toHaveBeenCalledWith(expect.objectContaining({ credentialId, rpId }), NPK_STORE_PRF_INPUT)
+    expect(material.every(b => b === 0)).toBe(true)
+    expect(event.kind).toBe(31778)
+    expect(event.pubkey).toBe(author)
+    expect(event.tags).toEqual([['d', `${base64url.encode(credentialId).replace(/=+$/, '')}:vault`], ['rp', rpId]])
+    expect(verifyEvent(event)).toBe(true)
+    expect(event.created_at).toBe(now)
+    expect(record[4]).toBe(0x03)
+
+    const after = await login([vaultEvent(vaultOf(), now - 60), event])
+    expect(after.secret).toEqual({ type: 'vault', vault: next })
+    expect(after.createdAt).toBe(now)
+  })
+
+  it('writes after a record from the same second, so the update always wins the newest-vault choice', async () => {
+    const old = vaultEvent(vaultOf(), now)
+    const previous = await login([old])
+    vi.mocked(authenticatePrf).mockResolvedValue(storePrf.slice())
+    const next = vaultOf('02'.repeat(32))
+    const { event } = await updateStoredVault(next, previous)
+    expect(event.created_at).toBe(now + 1)
+    for (const events of [[old, event], [event, old]]) {
+      expect((await login(events)).secret).toEqual({ type: 'vault', vault: next })
+    }
+  })
+
+  it('writes after a record dated ahead of this clock', async () => {
+    const previous = await login([vaultEvent(vaultOf(), now + 3600)])
+    vi.mocked(authenticatePrf).mockResolvedValue(storePrf.slice())
+    expect((await updateStoredVault(vaultOf(), previous)).event.created_at).toBe(now + 3601)
+  })
+
+  it('signs with the author account when it is no longer the default', async () => {
+    const previous = await login([vaultEvent(vaultOf(), now - 1)])
+    vi.mocked(authenticatePrf).mockResolvedValue(storePrf.slice())
+    const next = { accounts: [{ kind: 'key', secret: '02'.repeat(32), default: true }, { kind: 'key', secret: '01'.repeat(32) }] }
+    const { event } = await updateStoredVault(next, previous)
+    expect(event.pubkey).toBe(author)
+    expect(npkSecretKeys({ type: 'vault', vault: next }).find(k => k.default)!.pubkey).not.toBe(author)
+  })
+
+  it('refuses, before the prompt, a vault that no longer holds the author account', async () => {
+    const previous = await login([vaultEvent(vaultOf(), now - 1)])
+    const without = { accounts: [{ kind: 'key', secret: '02'.repeat(32) }] }
+    await expect(updateStoredVault(without, previous)).rejects.toThrow(/author account/)
+    expect(authenticatePrf).not.toHaveBeenCalled()
+  })
+
+  it('refuses a keytr v1 passkey and an invalid vault before the prompt', async () => {
+    const v1 = { format: 'keytr-v1' as const, author, credentialId, rpId }
+    await expect(updateStoredVault(vaultOf(), v1)).rejects.toThrow(/tagged stored passkey/)
+    const previous = await login([vaultEvent(vaultOf(), now - 1)])
+    await expect(updateStoredVault({ accounts: [] }, previous)).rejects.toThrow()
+    expect(authenticatePrf).not.toHaveBeenCalled()
+  })
+})
+

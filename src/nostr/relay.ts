@@ -64,12 +64,10 @@ export function fetchPayloadEvents(pubkey: string, coordinate: string, relayUrls
   return fetchEvents([{ kinds: [PAYLOAD_EVENT_KIND], authors: [pubkey], '#d': [coordinate] }], relayUrls, options)
 }
 
+/** Fetch a stored passkey's npk1 records (kind 31778 only). */
 export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
   const id = base64urlnopad.encode(credentialId)
-  return fetchEvents([
-    { kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] },
-    { kinds: [KEYTR_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`, `${id}:seed`] },
-  ], relayUrls, options)
+  return fetchEvents([{ kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] }], relayUrls, options)
 }
 
 async function fetchEvents(filters: Filter[], relayUrls: string[], options?: RelayOptions): Promise<Event[]> {

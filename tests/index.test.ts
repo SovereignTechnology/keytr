@@ -52,6 +52,29 @@ describe('high-level wiring', () => {
     ])).rejects.toThrow('No matching passkey found')
   })
 
+  it('discover() names discoverStored() for a tagged stored passkey and keeps unsupported for other tagged formats', async () => {
+    const { discover } = await import('../src/index.js')
+    const { PasskeyModeError } = await import('../src/errors.js')
+    const author = new Uint8Array(32).fill(0xab)
+    for (const [handle, reason] of [
+      [new Uint8Array([0x4e, 0x50, 0x4b, 1, 2, ...author]), 'stored'],
+      [new Uint8Array([0x4e, 0x50, 0x4b, 1, 3, ...author]), 'unsupported'],
+    ] as const) {
+      const get = vi.fn().mockResolvedValueOnce({
+        type: 'public-key',
+        rawId: randomBytes(16).buffer.slice(0),
+        response: { userHandle: handle.buffer.slice(0) },
+        getClientExtensionResults: () => ({}),
+      })
+      setNavigator(get)
+      const err = await discover(['wss://relay.invalid']).catch(e => e)
+      expect(err).toBeInstanceOf(PasskeyModeError)
+      expect(err.reason).toBe(reason)
+      expect(err.message.includes('discoverStored()')).toBe(reason === 'stored')
+      expect(get).toHaveBeenCalledOnce()
+    }
+  })
+
   it('setup() threads the derived pubkey into strategy.register', async () => {
     let capturedPubkey: string | undefined
     const stub: KeyStrategy = {

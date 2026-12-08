@@ -56,12 +56,14 @@ describe('detectMode keeps v1 behaviour and types tagged handles', () => {
     ['derived', '4e504b01010100112233445566778899aabbccddeeff', 'derived'],
     ['unsupported version', '4e504b02010000000000000000000000000000000000', 'unsupported'],
     ['unsupported tagged mode', '4e504b0103' + '00'.repeat(32), 'unsupported'],
-    ['tagged stored', bytesToHex(buildStoredHandle('ab'.repeat(32))), 'unsupported'],
+    ['tagged stored', bytesToHex(buildStoredHandle('ab'.repeat(32))), 'stored'],
   ])('throws PasskeyModeError for a %s handle', (_name, handle, reason) => {
     const err = (() => { try { detectMode(hexToBytes(handle)) } catch (e) { return e } })()
     expect(err).toBeInstanceOf(PasskeyModeError)
     expect(err).toBeInstanceOf(KeytrError)
     expect((err as PasskeyModeError).reason).toBe(reason)
+    if (reason === 'stored') expect((err as Error).message).toMatch(/discoverStored\(\)/)
+    else expect((err as Error).message).not.toMatch(/discoverStored/)
   })
 
   it('keeps the existing error for other lengths', () => {

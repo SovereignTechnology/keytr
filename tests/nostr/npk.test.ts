@@ -3,7 +3,7 @@ import { hexToBytes } from '@noble/hashes/utils.js'
 import { base64 } from '@scure/base'
 import { finalizeEvent } from 'nostr-tools/pure'
 import vectors from '../test-vectors/passkey-key-mode-vectors.json'
-import { buildNpkEvent, verifyNpkEvent } from '../../src/nostr/npk.js'
+import { buildNpkEvent, verifyNpkEvent, eligibleNpkEvent } from '../../src/nostr/npk.js'
 import { parseKeytrEvent } from '../../src/nostr/event.js'
 
 const v = vectors.stored.records[0]
@@ -53,6 +53,23 @@ describe('npk1 events', () => {
     expect(() => verifyNpkEvent(event, { ...expected, rpId: 'example.org' })).toThrow(/context/)
     expect(() => verifyNpkEvent(event, { ...expected, credentialId: new Uint8Array(16) })).toThrow(/credential/)
     expect(() => verifyNpkEvent({ ...event, sig: '0'.repeat(128) }, expected)).toThrow(/signature/)
+  })
+
+  it.each(['key', 'vault', 'seed'])('never reads a stored record from kind 31777 (%s, v=npk1)', type => {
+    const template = buildNpkEvent({ record, credentialId, rpId: v.rp_id })
+    const legacy = finalizeEvent({
+      ...template,
+      kind: 31777,
+      tags: [['d', `qqqqqqqqqqqqqqqqqqqqqg:${type}`], ['rp', v.rp_id], ['v', 'npk1']],
+    }, secret)
+    expect(() => eligibleNpkEvent(legacy, expected)).toThrow(/Invalid stored-record event/)
+    expect(() => verifyNpkEvent(legacy, expected)).toThrow(/Invalid stored-record event/)
+    // The same tags on kind 31778 fail only on the v tag.
+    expect(() => eligibleNpkEvent({ ...legacy, kind: 31778 }, expected)).toThrow()
+  })
+
+  it('refuses a seed coordinate on kind 31778', () => {
+    expect(() => eligibleNpkEvent(signed(t => t.map(x => x[0] === 'd' ? ['d', 'qqqqqqqqqqqqqqqqqqqqqg:seed'] : x)), expected)).toThrow(/credential/)
   })
 
   it('rejects the stored-record kind when explicitly passed to the v1 parser', () => {

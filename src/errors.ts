@@ -72,14 +72,19 @@ export class RelayError extends KeytrError {
  * A passkey keytr refuses after classifying its handle (passkey-held Nostr
  * keys proposal). keytr only reads and writes stored mode, so it never
  * computes a key from these passkeys or turns them into a new identity.
+ *
+ * `stored` comes from the v1 flows (discover(), detectMode()) for a tagged
+ * stored passkey: it is a keytr passkey, opened with discoverStored() from
+ * `@sovit.xyz/keytr/experimental`.
  */
 export class PasskeyModeError extends KeytrError {
   constructor(
-    readonly reason: 'derived' | 'unsupported' | 'unknown' | 'record-not-found',
+    readonly reason: 'derived' | 'stored' | 'unsupported' | 'unknown' | 'record-not-found',
     detail?: string
   ) {
     super({
       derived: 'This passkey derives its Nostr key directly and was made by a different app. Log in with the app that created it',
+      stored: 'This passkey holds its Nostr key in a stored-mode record. Open it with discoverStored() from @sovit.xyz/keytr/experimental',
       unsupported: 'This passkey was made by a newer or different app and cannot be used here',
       unknown: 'No keytr record was found for this passkey, and its handle does not say how it holds its key',
       'record-not-found': 'This passkey stores an encrypted key, but its record could not be found on the given relays',

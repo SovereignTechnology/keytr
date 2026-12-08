@@ -5,7 +5,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { getPublicKey } from 'nostr-tools/pure'
 import { decodeNpkSecret, encodeNpkSecret, npkSecretKeys, type NpkSecretKey } from '../src/crypto/npk-secret.js'
 import { decryptStoredSecret } from '../src/stored.js'
-import { encryptNpkRecord } from '../src/crypto/npk.js'
+import { decryptNpkRecord, encryptNpkRecord } from '../src/crypto/npk.js'
 import { buildNpkEvent, verifyNpkEvent } from '../src/nostr/npk.js'
 import vectors from './test-vectors/passkey-conformance-vectors.json'
 
@@ -81,6 +81,20 @@ describe('companion vault conformance', () => {
     })
   }
 
+  for (const bad of vectors.stored.invalid) {
+    it(`refuses the invalid record vector: ${bad.description}`, () => {
+      const base = vectors.stored.records[bad.base]
+      const context = {
+        record: hexToBytes('record' in bad ? bad.record! : base.record),
+        keyMaterial: hexToBytes(base.prf_output),
+        rpId: 'rp_id' in bad ? bad.rp_id! : base.rp_id,
+        author: 'author' in bad ? bad.author! : base.author,
+        credentialId: hexToBytes('credential_id' in bad ? bad.credential_id! : base.credential_id),
+      }
+      expect(() => decryptStoredSecret(context)).toThrow()
+    })
+  }
+
   it('writes the isolated new kind without version tag', () => {
     const v = vectors.stored.records[0]
     const event = buildNpkEvent({ record: hexToBytes(v.record), credentialId: hexToBytes(v.credential_id), rpId: v.rp_id })
@@ -97,6 +111,14 @@ it('reads the independently signed new-kind vector', () => {
 it('refuses reserved type02 writes', () => {
   const v = vectors.stored.records[0]
   expect(() => encryptNpkRecord({ type:'seed', plaintext: new TextEncoder().encode('{}'), keyMaterial:hexToBytes(v.prf_output), rpId:v.rp_id, author:v.author, credentialId:hexToBytes(v.credential_id) })).toThrow(/vault/)
+})
+
+it('refuses the reserved type02 record on read even though its tag is valid', () => {
+  const bad = vectors.stored.invalid.find(x => x.description.startsWith('reserved type 0x02'))!
+  const base = vectors.stored.records[bad.base]
+  const context = { record: hexToBytes(bad.record!), keyMaterial: hexToBytes(base.prf_output), rpId: base.rp_id, author: base.author, credentialId: hexToBytes(base.credential_id) }
+  expect(() => decryptNpkRecord(context)).toThrow(/reserved/)
+  expect(() => decryptStoredSecret(context)).toThrow(/reserved/)
 })
 
 it('skips a derived account when BIP32 retries a different index', () => {

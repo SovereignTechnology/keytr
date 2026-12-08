@@ -38,6 +38,7 @@ export {
 export {
   setupStored,
   discoverStored,
+  updateStoredVault,
   decryptStoredSecret,
   type StoredLoginResult,
 } from './stored.js'

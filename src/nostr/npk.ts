@@ -1,12 +1,14 @@
 import { base64, base64urlnopad } from '@scure/base'
 import { verifyEvent, type Event } from 'nostr-tools/pure'
-import { KEYTR_EVENT_KIND, type KeytrEventTemplate } from '../types.js'
+import { type KeytrEventTemplate } from '../types.js'
 import { KeytrError } from '../errors.js'
 import { NPK_MAX_RECORD_BYTES, npkRecordType, type NpkType } from '../crypto/npk.js'
 
-/** Legacy kind 31777 stored-record version tag */
-export const NPK_EVENT_VERSION = 'npk1'
-/** Provisional new kind, pending upstream assignment. */
+/**
+ * Provisional kind, pending upstream assignment. Stored records are read and
+ * written only on this kind: kind 31777 belongs to keytr v1 events, and
+ * released v1 readers fail on a `<credential>:<type>` coordinate there.
+ */
 export const NPK_EVENT_KIND = 31778
 
 /**
@@ -19,7 +21,6 @@ export function buildNpkEvent(options: {
   rpId: string
 }): KeytrEventTemplate<typeof NPK_EVENT_KIND> {
   const type = npkRecordType(options.record)
-  if (type === 'seed') throw new KeytrError('Seed-only identities must be written as vaults')
   const credential = base64urlnopad.encode(options.credentialId)
   return {
     kind: NPK_EVENT_KIND,
@@ -37,24 +38,14 @@ export function eligibleNpkEvent(
   event: Event,
   expected: { author: string; rpId: string; credentialId: Uint8Array }
 ): NpkType {
-  if ((event.kind !== NPK_EVENT_KIND && event.kind !== KEYTR_EVENT_KIND) || !Array.isArray(event.tags))
+  if (event.kind !== NPK_EVENT_KIND || !Array.isArray(event.tags))
     throw new KeytrError('Invalid stored-record event')
   const ds = event.tags.filter((t) => t[0] === 'd')
   const credential = base64urlnopad.encode(expected.credentialId)
   const type = ds[0]?.[1]?.slice(credential.length + 1) as NpkType
-  if (
-    ds.length !== 1 ||
-    ds[0][1] !== `${credential}:${type}` ||
-    !['key', 'vault', ...(event.kind === KEYTR_EVENT_KIND ? ['seed'] : [])].includes(type)
-  )
+  if (ds.length !== 1 || ds[0][1] !== `${credential}:${type}` || (type !== 'key' && type !== 'vault'))
     throw new KeytrError('Unexpected stored-record credential')
-  const versions = event.tags.filter((t) => t[0] === 'v')
-  if (
-    event.kind === NPK_EVENT_KIND
-      ? versions.length !== 0
-      : versions.length !== 1 || versions[0][1] !== NPK_EVENT_VERSION
-  )
-    throw new KeytrError('Not a stored-record event')
+  if (event.tags.some((t) => t[0] === 'v')) throw new KeytrError('Not a stored-record event')
   const rpTags = event.tags.filter((t) => t[0] === 'rp')
   if (
     event.pubkey !== expected.author ||

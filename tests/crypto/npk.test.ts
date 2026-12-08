@@ -55,9 +55,12 @@ describe('npk1 AAD binding', () => {
     expect(() => decryptNpkRecord({ ...base, ...change })).toThrow(/decryption failed/)
   })
 
-  it('rejects a changed or unknown type byte', () => {
+  it('rejects a changed, reserved or unknown type byte', () => {
+    const asVault = record.slice(); asVault[4] = 0x03
+    expect(() => decryptNpkRecord({ ...base, record: asVault })).toThrow(/decryption failed/)
     const asSeed = record.slice(); asSeed[4] = 0x02
-    expect(() => decryptNpkRecord({ ...base, record: asSeed })).toThrow(/decryption failed/)
+    expect(() => npkRecordType(asSeed)).toThrow(/reserved/)
+    expect(() => decryptNpkRecord({ ...base, record: asSeed })).toThrow(/reserved/)
     const unknown = record.slice(); unknown[4] = 0x04
     expect(() => npkRecordType(unknown)).toThrow(/Not a supported/)
   })

@@ -300,13 +300,12 @@ describe('fetchKeytrEventByDTag', () => {
   })
 })
 
-it('queries stored records using credential-specific d coordinates and separate legacy kind', async () => {
+it('queries stored records only on kind 31778, with credential-specific d coordinates', async () => {
   const subscribe = vi.fn((_filters, callbacks) => { queueMicrotask(() => callbacks.oneose()); return { close: vi.fn() } })
   mockRelay.connect.mockResolvedValue({ subscribe, close: vi.fn() })
   await fetchStoredEvents('author', new Uint8Array([1]), ['wss://relay.example'])
   expect(subscribe.mock.calls[0][0]).toEqual([
     { kinds: [31778], authors: ['author'], '#d': ['AQ:key', 'AQ:vault'] },
-    { kinds: [31777], authors: ['author'], '#d': ['AQ:key', 'AQ:vault', 'AQ:seed'] }
   ])
 })
 
