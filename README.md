@@ -25,13 +25,17 @@ Cross-client login works via a [federated gateway model](docs/architecture.md#fe
 - [Roadmap](docs/roadmap.md) — current state and future direction
 - [NIP-K1 Specification](NIP-K1.md) — the canonical protocol spec (PRF `v=1` is the only specified mode; legacy KiH `v=3` retained decrypt-only for migration)
 
-## Typed recovery (draft)
+## Experimental: typed recovery and passkey-held keys
+
+The APIs in this section are imported from `@sovit.xyz/keytr/experimental`, not from the root package. Their record formats, event kinds (31778 and 31779 are provisional and unassigned) and API may change or be removed in any release, without a migration path. The root entry point and the `crypto`, `webauthn` and `nostr` subpaths are unaffected.
+
+### Typed recovery
 
 Applications can use the proposed `setupPayload`, `unlockPayload` and `discoverPayload` APIs to transport an encrypted seed or multi-account vault. Existing private-key flows stay unchanged. Payload types and application schemas are authenticated; applications must agree on a schema to restore each other’s data. See the [wire format and integration examples](docs/typed-recovery.md).
 
-## Passkey-held Nostr keys (draft)
+### Passkey-held Nostr keys
 
-`setupStored()` and `discoverStored()` read and write the stored-mode format of the [Passkey-held Nostr keys](https://github.com/nostr-wot/nips/blob/proposal/passkey-held-keys/XX.md) proposal (`npk1`): tagged handles and records holding a key, a seed or a vault. Passkeys that derive their key directly, or that keytr cannot identify, are refused with `PasskeyModeError` instead of becoming a new empty identity. See [Passkey key modes](docs/passkey-key-modes.md).
+`setupStored()`, `discoverStored()` and `updateStoredVault()` read and write the stored-mode format of the [Passkey-held Nostr keys](https://github.com/nostr-wot/nips/blob/proposal/passkey-held-keys/XX.md) proposal (`npk1`): tagged handles and records holding a key or a vault. Passkeys that derive their key directly, or that keytr cannot identify, are refused with `PasskeyModeError` instead of becoming a new empty identity. See [Passkey key modes](docs/passkey-key-modes.md).
 
 ## Install
 
@@ -241,4 +245,4 @@ AGPL-3.0-or-later
 
 ### Provisional stored-key interoperability
 
-The opt-in stored-key APIs now write provisional kind 31778 without a version tag and read kind 31777 only for legacy recovery. Vault decoding and relay selection follow the split core/companion draft; see [the integration limits](docs/passkey-key-modes.md#vault-validation-and-integration-boundary). This local implementation does not establish provider synchronization or change the existing deployment.
+The experimental stored-key APIs read and write only provisional kind 31778, without a version tag; kind 31777 stays reserved for keytr v1 events. Vault decoding and relay selection follow the split core/companion draft; see [the integration limits](docs/passkey-key-modes.md#vault-validation-and-integration-boundary). This local implementation does not establish provider synchronization or change the existing deployment.

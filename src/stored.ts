@@ -12,7 +12,7 @@ import { registerStoredPasskey } from './webauthn/register.js'
 import { authenticatePrf, discoverStoredPasskey } from './webauthn/authenticate.js'
 import { classifyHandle } from './webauthn/handle.js'
 import { decryptNpkRecord, encryptNpkRecord, NPK_STORE_PRF_INPUT } from './crypto/npk.js'
-import { decodeNpkSecret, encodeNpkSecret, npkSecretKeys, type NpkSecret } from './crypto/npk-secret.js'
+import { decodeNpkSecret, encodeNpkSecret, npkSecretKeys, type NpkSecret, type NpkVault } from './crypto/npk-secret.js'
 import { decryptNsec } from './crypto/decrypt.js'
 import { safeZero } from './crypto/builtins.js'
 import { buildNpkEvent, verifyNpkEvent, eligibleNpkEvent } from './nostr/npk.js'
@@ -31,7 +31,7 @@ function assertAuthor(secret: NpkSecret, author: string): void {
 /**
  * Decrypt an npk1 record (from relays, a file or a `largeBlob`) with the PRF
  * output for NPK_STORE_PRF_INPUT, and check that the author is one of the
- * secret's keys (for a seed, its main account) before returning it.
+ * secret's keys before returning it.
  */
 export function decryptStoredSecret(options: {
   record: Uint8Array
@@ -61,6 +61,13 @@ export function decryptStoredSecret(options: {
  * seed's main account, or the vault's `default` account (else its first
  * importable one). The secret is checked before the passkey prompt; nothing
  * is published.
+ *
+ * This always creates a new passkey. Its handle is fixed by the author, so on
+ * an authenticator or provider that already holds a stored passkey for the
+ * same RP and author, the new one can replace it, and the records of the old
+ * one can no longer be opened. Pass the known credentials in
+ * `excludeCredentials`, and use updateStoredVault() to change the vault of an
+ * existing passkey.
  */
 export async function setupStored(
   secret: NpkSecret,
@@ -76,7 +83,9 @@ export async function setupStored(
       type: 'vault',
       vault: { seed: secret.seed, accounts: [{ kind: 'derived', path: "m/44'/1237'/0'/0/0" }] },
     }
-  const plaintext = encodeNpkSecret(secret) // validates and checks the size before the prompt
+  // Validate, encode and fix the record type before the prompt; nothing read from `secret` after the await.
+  const plaintext = encodeNpkSecret(secret)
+  const type = secret.type
   const keys = npkSecretKeys(secret)
   const chosen = keys.find((k) => k.default) ?? keys[0]
   keys.forEach((k) => k !== chosen && safeZero(k.secretKey))
@@ -86,7 +95,7 @@ export async function setupStored(
     const { credential, keyMaterial } = await registerStoredPasskey({ ...options, author })
     try {
       const context = { rpId: credential.rpId, author, credentialId: credential.credentialId }
-      const record = encryptNpkRecord({ ...context, type: secret.type, plaintext, keyMaterial })
+      const record = encryptNpkRecord({ ...context, type, plaintext, keyMaterial })
       const event = finalizeEvent(buildNpkEvent({ ...context, record }), chosen.secretKey)
       return { credential, author, record, event }
     } finally {
@@ -104,6 +113,13 @@ export interface StoredLoginResult {
   secret: NpkSecret
   author: string
   credentialId: Uint8Array
+  rpId: string
+  /**
+   * npk1 only: the newest `created_at` among the signed records of this
+   * passkey that discovery saw, opened or not. updateStoredVault() writes
+   * after it.
+   */
+  createdAt?: number
   /** Failed copies that a host must report when another copy recovers. */
   warnings?: string[]
 }
@@ -111,8 +127,10 @@ export interface StoredLoginResult {
 /**
  * Discoverable login that classifies the passkey's handle first:
  *
- * - tagged stored: the newest valid npk1 record of the author. If it does not
- *   decrypt, fail; never fall back to an older record.
+ * - tagged stored: the npk1 records of this passkey, signed by the author.
+ *   The newest vault is tried first; an older vault is never used. If it does
+ *   not open, each key record is tried, newest first, and the failure is
+ *   reported in `warnings`.
  * - 32 bytes: the keytr v1 record of that public key (targeted "keytr-v1"
  *   assertion). Without one the passkey is unknown.
  * - derived, unsupported, unknown, legacy key-in-handle: PasskeyModeError,
@@ -168,7 +186,7 @@ export async function discoverStored(
           safeZero(secretKey)
           throw new KeytrError('Decrypted nsec does not match event author pubkey - possible tampering')
         }
-        return { format: 'keytr-v1', secret: { type: 'key', secretKey }, author, credentialId }
+        return { format: 'keytr-v1', secret: { type: 'key', secretKey }, author, credentialId, rpId }
       } finally {
         safeZero(keyMaterial)
       }
@@ -200,6 +218,8 @@ export async function discoverStored(
             secret: decryptStoredSecret({ record, keyMaterial, rpId, author, credentialId }),
             author,
             credentialId,
+            rpId,
+            createdAt: eligible[0].event.created_at,
             warnings,
           }
         } catch (err) {
@@ -213,5 +233,60 @@ export async function discoverStored(
     }
   } finally {
     if (prfOutput) safeZero(prfOutput)
+  }
+}
+
+/**
+ * The newest `created_at` updateStoredVault() has issued for each passkey in
+ * this JavaScript context, so two updates made from one login never tie.
+ */
+const issued = new Map<string, number>()
+
+/**
+ * Write a newer vault for an existing tagged stored passkey, without
+ * registering a new one: one targeted assertion for the stored-mode PRF input,
+ * a new npk1 record and a signed event. Nothing is published.
+ *
+ * `previous` is what discoverStored() returned for this passkey. Its handle
+ * fixes the author, so the new vault must still hold the author's account;
+ * that account signs the event, and it need not stay the default. The event's
+ * `created_at` is later than every record discovery saw for this passkey and
+ * than every update made earlier in this page, even within the same second, so
+ * discoverStored() selects it as the newest vault. That memory ends with the
+ * page: after a reload, take a fresh discoverStored() result first. The vault
+ * is checked before the passkey prompt.
+ */
+export async function updateStoredVault(
+  vault: NpkVault,
+  previous: Pick<StoredLoginResult, 'format' | 'author' | 'credentialId' | 'rpId' | 'createdAt'>,
+  options: { timeout?: number; transports?: AuthenticatorTransport[]; hints?: string[] } = {}
+): Promise<{ record: Uint8Array; event: ReturnType<typeof finalizeEvent> }> {
+  const { author, credentialId, rpId, createdAt } = previous
+  if (previous.format !== 'npk1' || !Number.isSafeInteger(createdAt) || createdAt! < 0)
+    throw new KeytrError('updateStoredVault() needs the discoverStored() result of a tagged stored passkey')
+  const plaintext = encodeNpkSecret({ type: 'vault', vault })
+  const keys = npkSecretKeys({ type: 'vault', vault })
+  const signer = keys.find((k) => k.pubkey === author)
+  keys.forEach((k) => k !== signer && safeZero(k.secretKey))
+  try {
+    if (!signer)
+      throw new KeytrError(
+        "The vault no longer holds this passkey's author account. Its handle fixes the author: " +
+          'keep that account, or create a new stored passkey with setupStored()'
+      )
+    const passkey = `${rpId}:${author}:${base64url.encode(credentialId)}`
+    const created_at = Math.max(Math.floor(Date.now() / 1000), createdAt! + 1, (issued.get(passkey) ?? 0) + 1)
+    issued.set(passkey, created_at) // reserved before the await, so concurrent calls differ too
+    const keyMaterial = await authenticatePrf({ credentialId, rpId, ...options }, NPK_STORE_PRF_INPUT)
+    try {
+      const record = encryptNpkRecord({ type: 'vault', rpId, author, credentialId, plaintext, keyMaterial })
+      const event = finalizeEvent({ ...buildNpkEvent({ record, credentialId, rpId }), created_at }, signer.secretKey)
+      return { record, event }
+    } finally {
+      safeZero(keyMaterial)
+    }
+  } finally {
+    safeZero(plaintext)
+    if (signer) safeZero(signer.secretKey)
   }
 }

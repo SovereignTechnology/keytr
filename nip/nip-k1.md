@@ -494,4 +494,4 @@ The passkey-based key management approach described in this NIP was inspired by 
 
 ## Proposed typed recovery extension
 
-An opt-in [typed seed and vault recovery proposal](../docs/typed-recovery.md) adds PRF payload version 4, explicit type/schema metadata and bounded variable-length ciphertext. It leaves the existing v1 private-key format unchanged. Typed payloads use separate addressable coordinates and dedicated APIs; clients that only implement v1 must not interpret them as private keys. This is a draft extension, not a claim of deployed cross-client support.
+An opt-in, experimental [typed seed and vault recovery proposal](../docs/typed-recovery.md) (keytr: `@sovit.xyz/keytr/experimental`, provisional kind 31779) adds PRF payload version 4, explicit type/schema metadata and bounded variable-length ciphertext. It leaves the existing v1 private-key format unchanged. Typed payloads use separate addressable coordinates and dedicated APIs; clients that only implement v1 must not interpret them as private keys. This is a draft extension, not a claim of deployed cross-client support.

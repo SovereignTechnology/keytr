@@ -624,4 +624,4 @@ Integration checklist for client developers:
 
 ## Seed and full-vault recovery
 
-For multi-account or seed recovery, use the dedicated [typed recovery APIs and examples](typed-recovery.md). Choose an explicit application schema, validate decrypted contents before import, and retain normal overwrite/merge confirmations. Existing `setup` and `discover` remain private-key APIs; they do not auto-import vault payloads.
+For multi-account or seed recovery, use the dedicated, experimental [typed recovery APIs and examples](typed-recovery.md), imported from `@sovit.xyz/keytr/experimental`; their format and API may still change. Choose an explicit application schema, validate decrypted contents before import, and retain normal overwrite/merge confirmations. Existing `setup` and `discover` remain private-key APIs; they do not auto-import vault payloads.

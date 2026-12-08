@@ -1,0 +1,7 @@
+{
+  "source": "NIP-06 (https://github.com/nostr-protocol/nips/blob/master/06.md), test vector 1",
+  "mnemonic": "leader monkey parrot ring guide accident before fence cannon height naive bean",
+  "path": "m/44'/1237'/0'/0/0",
+  "private_key": "7f7ff03d123792d6ac594bfa67bf6d0c0ab55b6b1fdb6249303fe861f1ccba9a",
+  "public_key": "17162c921dc4d2518f9a101db33695df1afb56ab82f5ff3e5da6eec3ca5cd917"
+}

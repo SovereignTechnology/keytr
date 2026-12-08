@@ -876,8 +876,8 @@ src/
 
 ## Typed recovery extension
 
-The opt-in [typed recovery layer](typed-recovery.md) reuses PRF registration, authentication and relay transport. Dedicated payload crypto uses version 4, a separate HKDF context and context-bound AAD. Separate event coordinates preserve v1 private-key records. Application serialization and import remain outside the library.
+The opt-in, experimental [typed recovery layer](typed-recovery.md) (`src/experimental.ts`, published as `@sovit.xyz/keytr/experimental`) reuses PRF registration, authentication and relay transport. Dedicated payload crypto uses version 4, a separate HKDF context and context-bound AAD. Separate event coordinates preserve v1 private-key records. Application serialization and import remain outside the library.
 
 ## Passkey-held Nostr keys (npk1)
 
-The opt-in [stored-mode layer](passkey-key-modes.md) adds handle classification (`src/webauthn/handle.ts`), the npk1 record and its secrets (`src/crypto/npk.ts`, `src/crypto/npk-secret.ts`), npk1 events (`src/nostr/npk.ts`) and the `setupStored`/`discoverStored` flows (`src/stored.ts`). It reuses keytr's PRF registration, targeted assertion and relay code with its own PRF input.
+The opt-in, experimental [stored-mode layer](passkey-key-modes.md) adds handle classification (`src/webauthn/handle.ts`), the npk1 record and its secrets (`src/crypto/npk.ts`, `src/crypto/npk-secret.ts`, `src/crypto/strict-json.ts`), npk1 events on kind 31778 (`src/nostr/npk.ts`) and the `setupStored`/`discoverStored`/`updateStoredVault` flows (`src/stored.ts`), all exported only from `src/experimental.ts`. It reuses keytr's PRF registration, targeted assertion and relay code with its own PRF input.

@@ -1,4 +1,6 @@
-# Typed seed and vault recovery (draft)
+# Typed seed and vault recovery (experimental)
+
+> **Experimental.** These APIs are imported from `@sovit.xyz/keytr/experimental`, not from the root package. The wire format, the event kind (31779 is provisional and unassigned), the coordinates and the API may change or be removed in any release, without a migration path. Do not rely on them for the only copy of a user's keys.
 
 This is an opt-in proposal for PRF-encrypted application payloads. Existing single-key `setup()`, `discover()`, `encryptNsec()` and v1 events keep their behavior. Typed payloads use explicit APIs and protocol version 4; version 3 remains reserved for legacy KiH. This draft does not claim interoperability with deployed clients that only understand nsec events.
 
@@ -32,7 +34,8 @@ Registration and authentication retain the PRF input `keytr-v1` and the 32-byte 
 ## Creating a recovery event
 
 ```typescript
-import { setupPayload, publishKeytrEvent } from '@sovit.xyz/keytr'
+import { publishKeytrEvent } from '@sovit.xyz/keytr'
+import { setupPayload } from '@sovit.xyz/keytr/experimental'
 import { finalizeEvent, getPublicKey } from 'nostr-tools/pure'
 
 // Application-provided: authorSecret (32-byte Nostr key) and a validated,
@@ -58,10 +61,12 @@ Each call to `setupPayload` requests a fresh assertion for the supplied v1 crede
 ## Recovering on another device
 
 ```typescript
-import { discoverPayload } from '@sovit.xyz/keytr'
+import { discoverPayload } from '@sovit.xyz/keytr/experimental'
 
 const result = await discoverPayload(recoveryRelays, {
-  rpId: 'example.com',
+  // The RP ID of the credential the payload was written with. setup() uses
+  // keytr's gateway (DEFAULT_RP_ID, 'keytr.org') unless it was given an rpId.
+  rpId: credentialRpId,
   payloadType: 'vault',
   schema: 'org.example.vault.v1',
 })
@@ -86,6 +91,6 @@ Only the authenticator's internal secret stays inside it: PRF output and decrypt
 
 Events expose author, credential identifier, type, schema, RP, size and timing. A full-vault compromise can expose multiple identities and other stored credentials. Updating or deleting an addressable event cannot erase older copies from relays. Snapshot freshness, rotation, revocation and recovery availability remain application responsibilities. Reject oversize data rather than truncating it. The library's 64 KiB plaintext bound does not imply every relay accepts that event size; keep file export or another explicit recovery route available.
 
-The [Passkey-held Nostr keys](passkey-key-modes.md) format (`npk1`) defines its own `seed` and `vault` JSON with a separate PRF input, record layout and `d` coordinate, so it does not collide with v4 events.
+The [Passkey-held Nostr keys](passkey-key-modes.md) format (`npk1`) defines its own `vault` JSON with a separate PRF input, record layout, kind and `d` coordinate, so it does not collide with v4 events.
 
 The demo remains a single-account login UI. This proposal adds library APIs and a wire-format draft, not automatic vault import into that UI. Real authenticator synchronization and external-client schema compatibility require separate integration testing.

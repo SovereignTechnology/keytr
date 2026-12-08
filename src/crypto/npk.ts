@@ -19,7 +19,11 @@ const LABEL = new TextEncoder().encode('nostr-passkey:store:v1')
 export const NPK_STORE_PRF_INPUT: Uint8Array = sha256(LABEL)
 export const NPK_MAX_PLAINTEXT_BYTES = 65536
 
-/** Record types; the type byte is the index + 1. */
+/**
+ * Record types; the type byte is the index + 1. Type 0x02 (`seed`) is
+ * reserved: keytr never writes it and refuses to read it. A seed is stored
+ * as a vault holding the seed and its main derived account.
+ */
 export const NPK_TYPES = ['key', 'seed', 'vault'] as const
 export type NpkType = (typeof NPK_TYPES)[number]
 
@@ -85,12 +89,21 @@ export function encryptNpkRecord(options: EncryptNpkRecordOptions): Uint8Array {
   return encryptNpkRecordWith(options, randomBytes(32), randomBytes(12))
 }
 
-/** The record type from its public header. Throws on anything that is not a supported npk1 record. */
+/**
+ * The record type from its public header: `key` or `vault`. Throws on anything
+ * that is not a supported npk1 record, including the reserved type 0x02.
+ */
 export function npkRecordType(record: Uint8Array): NpkType {
-  if (!(record instanceof Uint8Array) || record.length <= HEADER_BYTES + TAG_BYTES || record.length > NPK_MAX_RECORD_BYTES ||
-    record[0] !== 0x4e || record[1] !== 0x50 || record[2] !== 0x4b || record[3] !== 0x01 || !NPK_TYPES[record[4] - 1]) {
+  if (
+    !(record instanceof Uint8Array) ||
+    record.length <= HEADER_BYTES + TAG_BYTES ||
+    record.length > NPK_MAX_RECORD_BYTES ||
+    record[0] !== 0x4e || record[1] !== 0x50 || record[2] !== 0x4b || record[3] !== 0x01 ||
+    !NPK_TYPES[record[4] - 1]
+  ) {
     throw new DecryptionError('Not a supported stored record')
   }
+  if (NPK_TYPES[record[4] - 1] === 'seed') throw new DecryptionError('Stored record type 0x02 is reserved')
   return NPK_TYPES[record[4] - 1]
 }
 
