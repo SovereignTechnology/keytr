@@ -8,6 +8,7 @@ import { getPublicKey } from 'nostr-tools/pure'
 import { encodeNpkSecret, decodeNpkSecret, deriveSeedKey, npkSecretKeys, type NpkSecret } from '../../src/crypto/npk-secret.js'
 import { decryptStoredSecret } from '../../src/stored.js'
 import { NPK_MAX_PLAINTEXT_BYTES, encryptNpkRecord } from '../../src/crypto/npk.js'
+import { RawNumber } from '../../src/crypto/strict-json.js'
 
 import nip06 from '../test-vectors/nip06.json'
 
@@ -139,6 +140,67 @@ describe('author checks and limits', () => {
     expect(() => decodeNpkSecret('seed', new TextEncoder().encode('not json'))).toThrow(/JSON/)
     expect(() => decodeNpkSecret('vault', new Uint8Array([0xff]))).toThrow(/UTF-8/)
     expect(() => decodeNpkSecret('key', new Uint8Array(32))).toThrow()
+  })
+})
+
+describe('numbers in vault application data', () => {
+  // Each of these changes value in a JavaScript number; the last two are exact and stay numbers.
+  const inexact = ['18446744073709551615', '-9007199254740993', '0.1000000000000000000001', '1e400', '-1e-400', '123456789012345678901234567890e-10']
+  const text = `{"accounts":[{"kind":"key","secret":"${imported}","n":${inexact[0]}}],` +
+    `"ext":{"org.example":{"list":[${inexact.slice(1).join(',')}],"safe":9007199254740991,"half":0.5}}}`
+  const bytes = new TextEncoder().encode(text)
+
+  it('decodes each inexact number as a RawNumber holding its text, and keeps exact ones as numbers', () => {
+    const secret = decodeNpkSecret('vault', bytes) as Extract<NpkSecret, { type: 'vault' }>
+    const app = (secret.vault.ext as any)['org.example']
+    expect(secret.vault.accounts[0].n).toBeInstanceOf(RawNumber)
+    expect((secret.vault.accounts[0].n as RawNumber).source).toBe(inexact[0])
+    expect(app.list.map((n: RawNumber) => n.source)).toEqual(inexact.slice(1))
+    expect(app.safe).toBe(9007199254740991)
+    expect(app.half).toBe(0.5)
+  })
+
+  it('never lets one stop key recovery', () => {
+    const r = encryptNpkRecord({ ...ctx, type: 'vault', plaintext: bytes, author: importedPubkey })
+    const opened = decryptStoredSecret({ ...ctx, record: r, author: importedPubkey })
+    expect(npkSecretKeys(opened).map(k => k.pubkey)).toEqual([importedPubkey])
+  })
+
+  it('writes every number back with its original text, also after the host copies the vault', () => {
+    const secret = decodeNpkSecret('vault', bytes) as Extract<NpkSecret, { type: 'vault' }>
+    expect(new TextDecoder().decode(encodeNpkSecret(secret))).toBe(text)
+    const edited = { ...secret.vault, accounts: [...secret.vault.accounts, { kind: 'derived', path: "m/44'/1237'/1'/0/0" }] }
+    const written = new TextDecoder().decode(encodeNpkSecret({ type: 'vault', vault: edited }))
+    for (const n of inexact) expect(written).toContain(n)
+  })
+
+  it('makes other serializers throw instead of rounding', () => {
+    const secret = decodeNpkSecret('vault', bytes) as Extract<NpkSecret, { type: 'vault' }>
+    expect(() => JSON.stringify(secret.vault)).toThrow(/cannot be represented exactly/)
+    expect(() => structuredClone(secret.vault)).toThrow()
+    const spread = { ...(secret.vault.accounts[0].n as RawNumber) }
+    expect(() => encodeNpkSecret({ type: 'vault', vault: { ...secret.vault, accounts: [{ ...secret.vault.accounts[0], n: spread }] } })).toThrow()
+  })
+
+  it('keeps a member named __proto__ as data', () => {
+    const proto = `{"accounts":[{"kind":"key","secret":"${imported}"}],"ext":{"__proto__":{"big":${inexact[0]}}}}`
+    const secret = decodeNpkSecret('vault', new TextEncoder().encode(proto)) as Extract<NpkSecret, { type: 'vault' }>
+    expect(Object.getPrototypeOf(secret.vault.ext)).toBe(Object.prototype)
+    expect(new TextDecoder().decode(encodeNpkSecret(secret))).toBe(proto)
+  })
+
+  it('treats an inexact number where keytr expects an object or a string as invalid, as before', () => {
+    for (const bad of [
+      `{"accounts":[{"kind":"key","secret":"${imported}"}],"ext":${inexact[0]}}`,
+      `{"seed":${inexact[0]},"accounts":[{"kind":"key","secret":"${imported}"}]}`,
+    ]) expect(() => decodeNpkSecret('vault', new TextEncoder().encode(bad))).toThrow()
+    const skipped = `{"accounts":[${inexact[0]},{"kind":"key","secret":"${imported}","default":${inexact[0]}}]}`
+    expect(npkSecretKeys(decodeNpkSecret('vault', new TextEncoder().encode(skipped)))).toEqual([])
+  })
+
+  it('still refuses an updated_at that is not a safe integer', () => {
+    const bad = `{"updated_at":${inexact[0]},"accounts":[{"kind":"key","secret":"${imported}"}]}`
+    expect(() => decodeNpkSecret('vault', new TextEncoder().encode(bad))).toThrow(/updated_at/)
   })
 })
 

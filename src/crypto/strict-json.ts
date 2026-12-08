@@ -1,3 +1,52 @@
+import { bytesToHex, randomBytes } from '@noble/hashes/utils.js'
+
+const NUMBER = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/
+
+/** A JSON number as a normalized decimal string, so equal values compare equal. */
+function decimal(text: string): string {
+  const [, sign, int, fraction = '', exponent = '0'] = NUMBER.exec(text)!
+  const all = (int + fraction).replace(/^0+/, '')
+  if (!all) return '0'
+  const digits = all.replace(/0+$/, '')
+  return `${sign}${digits}e${Number(exponent) - fraction.length + all.length - digits.length}`
+}
+
+/**
+ * A number from a stored vault that a JavaScript number cannot hold without
+ * changing its value, such as an integer above 2^53 or a decimal with more
+ * than 17 significant digits. keytr keeps its text, writes it back unchanged
+ * when it encodes the vault, and never needs it to recover a key.
+ *
+ * Any other serializer throws on it (`JSON.stringify`, `structuredClone`), so
+ * application code cannot round it to a nearby number without noticing.
+ */
+export class RawNumber {
+  /** The number exactly as written in the vault, e.g. "18446744073709551615" */
+  readonly source: string
+  /** Own, enumerable and throwing, so that JSON.stringify and structuredClone fail. */
+  readonly toJSON: () => never
+
+  constructor(source: string) {
+    if (typeof source !== 'string' || !NUMBER.test(source)) throw new TypeError('RawNumber needs the text of a JSON number')
+    this.source = source
+    this.toJSON = () => {
+      throw new TypeError(`The number ${source} cannot be represented exactly; only keytr can write it back`)
+    }
+    Object.freeze(this)
+  }
+}
+
+/** True when JSON.stringify(Number(text)) has the same value as `text`. */
+function exact(text: string): boolean {
+  const value = Number(text)
+  return Number.isFinite(value) && decimal(String(value)) === decimal(text)
+}
+
+/**
+ * Parse JSON, rejecting duplicate member names (after unescaping), unpaired
+ * surrogates and a non-digit top-level `updated_at`. Numbers that a JavaScript
+ * number cannot hold exactly come back as RawNumber.
+ */
 export function strictJson(text: string): unknown {
   // JSON.parse validates the grammar; the walk retains the source tokens it normally discards.
   const result: unknown = JSON.parse(text)
@@ -16,7 +65,8 @@ export function strictJson(text: string): unknown {
     }
     return value
   }
-  const walk = (root = false): void => {
+  /** Walk one value; return a RawNumber to put in its place, else undefined. */
+  const walk = (value: any, root = false): RawNumber | undefined => {
     const token = tokens[at++]
     if (token === '{') {
       const names = new Set<string>()
@@ -27,20 +77,55 @@ export function strictJson(text: string): unknown {
         at++
         if (root && name === 'updated_at' && !/^(?:0|[1-9]\d*)$/.test(tokens[at]))
           throw new Error('Invalid updated_at')
-        walk()
+        // JSON.parse made every member an own property, "__proto__" included.
+        const raw = walk(Object.getOwnPropertyDescriptor(value, name)!.value)
+        if (raw) Object.defineProperty(value, name, { value: raw, writable: true, enumerable: true, configurable: true })
         if (tokens[at] !== ',') break
         at++
       }
       at++
     } else if (token === '[') {
+      let index = 0
       while (tokens[at] !== ']') {
-        walk()
+        const raw = walk(value[index])
+        if (raw) value[index] = raw
+        index++
         if (tokens[at] !== ',') break
         at++
       }
       at++
     } else if (token.startsWith('"')) string(token)
+    else if (NUMBER.test(token) && !exact(token)) return new RawNumber(token)
+    return undefined
   }
-  walk(true)
-  return result
+  return walk(result, true) ?? result
+}
+
+/**
+ * JSON.stringify that writes each RawNumber back as its source text. Before a
+ * container's members are serialized, RawNumber members are swapped for
+ * placeholders that carry a per-call random nonce, then put back as text.
+ */
+export function stringifyJson(value: unknown): string {
+  const nonce = bytesToHex(randomBytes(16))
+  const sources: string[] = []
+  const placeholder = (raw: RawNumber) => `keytr-raw-number:${nonce}:${sources.push(raw.source) - 1}`
+  const text = JSON.stringify(value, function (_key, member) {
+    if (member === null || typeof member !== 'object') return member
+    if (Array.isArray(member)) return member.map((item) => (item instanceof RawNumber ? placeholder(item) : item))
+    const copy: Record<string, unknown> = {}
+    for (const name of Object.keys(member)) {
+      const item = member[name]
+      Object.defineProperty(copy, name, {
+        value: item instanceof RawNumber ? placeholder(item) : item,
+        writable: true, enumerable: true, configurable: true,
+      })
+    }
+    return copy
+  })
+  return sources.reduce((out, source, i) => {
+    const quoted = JSON.stringify(`keytr-raw-number:${nonce}:${i}`)
+    if (out.split(quoted).length !== 2) throw new Error('RawNumber placeholder collision')
+    return out.replace(quoted, source)
+  }, text)
 }

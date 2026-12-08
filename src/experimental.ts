@@ -35,6 +35,7 @@ export {
   type NpkAccount,
   type NpkSecretKey,
 } from './crypto/npk-secret.js'
+export { RawNumber } from './crypto/strict-json.js'
 export {
   setupStored,
   discoverStored,

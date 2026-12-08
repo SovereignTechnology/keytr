@@ -1,4 +1,4 @@
-import { strictJson } from './strict-json.js'
+import { RawNumber, strictJson, stringifyJson } from './strict-json.js'
 import { getPublicKey } from 'nostr-tools/pure'
 import { HDKey } from '@scure/bip32'
 import { entropyToMnemonic, mnemonicToSeedSync } from '@scure/bip39'
@@ -17,6 +17,8 @@ import { safeZero } from './builtins.js'
  *
  * Unknown fields, unknown account kinds and every `ext` namespace are kept
  * as they are, so decoding and encoding again keeps other applications' data.
+ * A number a JavaScript number cannot hold exactly decodes as a RawNumber and
+ * is encoded back with its original text; keytr never reads one to find a key.
  */
 export interface NpkSeed {
   /** 16, 20, 24, 28 or 32 bytes of BIP-39 entropy, lowercase hex */
@@ -65,7 +67,7 @@ export interface NpkSecretKey {
 const MAIN_PATH = "m/44'/1237'/0'/0/0"
 
 const isObject = (value: unknown): value is Record<string, any> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
+  typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof RawNumber)
 
 const isPath = (path: unknown): path is string =>
   typeof path === 'string' &&
@@ -128,7 +130,7 @@ export function encodeNpkSecret(secret: NpkSecret): Uint8Array {
   const plaintext =
     secret.type === 'key'
       ? secret.secretKey.slice()
-      : new TextEncoder().encode(JSON.stringify(secret.type === 'seed' ? secret.seed : secret.vault))
+      : new TextEncoder().encode(stringifyJson(secret.type === 'seed' ? secret.seed : secret.vault))
   if (plaintext.length > NPK_MAX_PLAINTEXT_BYTES) {
     safeZero(plaintext)
     throw new KeytrError(`Stored record plaintext exceeds ${NPK_MAX_PLAINTEXT_BYTES} bytes`)

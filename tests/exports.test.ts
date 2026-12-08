@@ -82,21 +82,22 @@ const V080: Record<string, { runtime: string[]; types: string[] }> = {
   },
 }
 
-/** Everything #38 added to the root entry, plus updateStoredVault: only here. */
+/** Everything #38 added, plus updateStoredVault and RawNumber: only here. */
 const EXPERIMENTAL = {
   runtime: [
     'MAX_PAYLOAD_BYTES', 'NPK_STORE_PRF_INPUT', 'PAYLOAD_EVENT_KIND', 'PAYLOAD_VERSION', 'PasskeyModeError',
-    'buildPayloadEvent', 'classifyHandle', 'decryptPayload', 'decryptStoredSecret', 'discoverPayload',
-    'discoverStored', 'encryptPayload', 'npkSecretKeys', 'parsePayloadEvent', 'payloadDTag', 'setupPayload',
-    'setupStored', 'unlockPayload', 'updateStoredVault', 'verifyPayloadEvent',
+    'RawNumber', 'buildPayloadEvent', 'classifyHandle', 'decryptPayload', 'decryptStoredSecret',
+    'discoverPayload', 'discoverStored', 'encryptPayload', 'npkSecretKeys', 'parsePayloadEvent',
+    'payloadDTag', 'setupPayload', 'setupStored', 'unlockPayload', 'updateStoredVault', 'verifyPayloadEvent',
   ],
   types: [
     'DecryptPayloadOptions', 'EncryptPayloadOptions', 'HandleClassification', 'MAX_PAYLOAD_BYTES',
     'NPK_STORE_PRF_INPUT', 'NpkAccount', 'NpkSecret', 'NpkSecretKey', 'NpkSeed', 'NpkVault',
     'PAYLOAD_EVENT_KIND', 'PAYLOAD_VERSION', 'PasskeyModeError', 'PayloadContext', 'PayloadType',
-    'StoredLoginResult', 'buildPayloadEvent', 'classifyHandle', 'decryptPayload', 'decryptStoredSecret',
-    'discoverPayload', 'discoverStored', 'encryptPayload', 'npkSecretKeys', 'parsePayloadEvent',
-    'payloadDTag', 'setupPayload', 'setupStored', 'unlockPayload', 'updateStoredVault', 'verifyPayloadEvent',
+    'RawNumber', 'StoredLoginResult', 'buildPayloadEvent', 'classifyHandle', 'decryptPayload',
+    'decryptStoredSecret', 'discoverPayload', 'discoverStored', 'encryptPayload', 'npkSecretKeys',
+    'parsePayloadEvent', 'payloadDTag', 'setupPayload', 'setupStored', 'unlockPayload', 'updateStoredVault',
+    'verifyPayloadEvent',
   ],
 }
 
