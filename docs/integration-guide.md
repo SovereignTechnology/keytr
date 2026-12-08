@@ -405,6 +405,41 @@ try {
 
 How to detect a KiH login so you can prompt for migration: after a `discover()` login, if you want to know whether the credential was legacy, call the lower-level `discoverPasskey()` yourself and inspect `DiscoverResult.mode === 'kih'` — the high-level `discover()` result intentionally omits `mode`.
 
+## Event verification contract
+
+Relays are untrusted: anyone can publish a correctly signed kind:31777 event, including one that reuses a victim's `d` tag (credential ID). keytr's guarantees, and what stays your job:
+
+**What keytr checks**
+
+- **Relay fetches.** `fetchKeytrEvents()` and keytr's internal d-tag fetch use nostr-tools' relay client, which runs `verifyEvent()` (NIP-01 id + Schnorr signature) and `matchFilters()` on every event before keytr sees it. Every event returned is validly signed and matches the query (kind 31777, and the author for `fetchKeytrEvents`). keytr keeps at most 200 events per relay per query and drops any event whose content is over 256 KiB.
+- **`loginWithKeytr(events)`** verifies each event itself (since the 2026-12-08 hardening), because the events may come from anywhere in your app. Pass **complete signed events** (`id`, `pubkey`, `sig`, `created_at`, `kind`, `tags`, `content`), such as the output of `fetchKeytrEvents()`. Unsigned templates (`{ kind, content, tags }`), events with a bad signature, and events changed after signing are skipped **before** any biometric prompt. Verification runs on a fresh copy of the NIP-01 fields, so the verification mark `finalizeEvent()` caches on an event cannot vouch for one altered afterwards.
+- **Authorship, everywhere.** `loginWithKeytr()`, `discover()` and `migrateFromKih()` only accept an event whose decrypted key **is** its author. An event without a `pubkey` is refused (fail-closed).
+- **Strict parsing.** `parseKeytrEvent()` requires exactly one `d`, `rp` and `v` tag (`v` is REQUIRED by NIP-K1, with no default), a `v` that is a plain integer 0–255, string-only tags (at most 64, each element at most 2048 characters) and content of at most 4096 characters. Unknown `transports` values are dropped. Anything else raises `KeytrError`, never a bare `TypeError`.
+
+**Opting out of signature checks**
+
+If your pipeline has already verified every event (for example, it only hands keytr events it received from its own verifying relay pool), you can skip the repeat check:
+
+```javascript
+const { nsecBytes } = await loginWithKeytr(events, { skipEventVerification: true })
+// with a custom strategy too:
+await loginWithKeytr(events, { strategy: myStrategy, skipEventVerification: true })
+```
+
+This skips the signature check only: each event still needs its `pubkey`, and the decrypted key must still match it. The 0.8 call form `loginWithKeytr(events, strategy)` still works and verifies signatures.
+
+**Event order and what it costs**
+
+- `loginWithKeytr()` tries events **in the order you pass them**. Each event that passes verification and parsing costs **one biometric prompt** if its passkey is not on the device, and any failure (cancelled prompt, a blob that does not decrypt, an author mismatch) moves on to the next event. A signature only proves who wrote an event, so pass the user's own events, fetched by their pubkey, and order them as you prefer (newest first is a good default). If every event fails, the `WebAuthnError` carries every per-event failure in `cause` (an `AggregateError`).
+- `discover()` and `migrateFromKih()` try every candidate for the chosen credential, **newest first**. Decrypting is cheap and needs no extra prompt.
+
+**Legacy KiH and the d-tag caveat**
+
+A legacy KiH passkey does not hold the user's pubkey, so `discover()` and `migrateFromKih()` look the event up by `d` tag alone, from **any author**. An attacker can publish events under the same `d` tag dated up to the relays' clock-skew window (about 15 minutes) ahead, so they sort first. keytr no longer trusts the newest one: it tries each candidate in turn and skips the attacker's, because the attacker cannot produce a blob that decrypts under the user's passkey, and a copy of the user's blob re-signed by the attacker fails the author check. Two limits remain:
+
+- **Availability, not confidentiality.** A relay you query can withhold the genuine event, or a hostile relay can return 200 junk events for that `d` tag. Query several independent relays; each relay's 200-event cap is separate, so one relay cannot push out what another returns.
+- `fetchKeytrEventByDTag()` (exported) is **deprecated**: it returns only the newest event, which may be an attacker's. Use `fetchKeytrEvents(pubkey)` when you know the pubkey, or let `discover()` handle KiH.
+
 ---
 
 ## Error Handling
@@ -600,7 +635,7 @@ await discover(RELAYS, {
 })
 ```
 
-Useful for slow networks or Tor relays. Low-level functions (`publishKeytrEvent`, `fetchKeytrEvents`, `fetchKeytrEventByDTag`) accept `RelayOptions` directly.
+Useful for slow networks or Tor relays. Low-level functions (`publishKeytrEvent`, `fetchKeytrEvents`, and the deprecated `fetchKeytrEventByDTag`) accept `RelayOptions` directly.
 
 ---
 
@@ -612,6 +647,7 @@ Integration checklist for client developers:
 - [ ] **Three-tier login**: Implement the fallback chain (index → app user store → discoverable)
 - [ ] **Auto-indexing**: After discoverable or tier-2 login, add the pubkey to the credential index
 - [ ] **Memory hygiene**: Zero `nsecBytes` in `finally` blocks after use
+- [ ] **Signed events**: Pass complete signed events to `loginWithKeytr()` (see [Event verification contract](#event-verification-contract)); use `skipEventVerification` only for pipelines that already verify
 - [ ] **Session restore**: Re-acquire signing keys lazily or eagerly based on your app's needs
 - [ ] **Backup gateway**: Offer registration on a second gateway (`nostkey.org`) for redundancy
 - [ ] **KiH migration**: Offer legacy KiH (`v=3`) users a one-tap upgrade via `migrateFromKih()`

@@ -1,0 +1,75 @@
+/**
+ * FINDING F7 — the CSPRNG is captured at import, like the WebAuthn natives.
+ * A script that replaces crypto.getRandomValues after keytr is imported must
+ * not be able to force repeated IVs, HKDF salts or WebAuthn challenges.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest'
+
+const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
+const saved = Object.fromEntries(
+  (['navigator', 'window', 'PublicKeyCredential'] as const).map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)])
+)
+
+afterEach(() => {
+  Object.defineProperty(globalThis, 'crypto', original)
+  for (const [k, d] of Object.entries(saved)) {
+    if (d) Object.defineProperty(globalThis, k, d)
+    else delete (globalThis as Record<string, unknown>)[k]
+  }
+  vi.resetModules()
+})
+
+describe('captured CSPRNG (F7)', () => {
+  it('encryptNsec ignores a getRandomValues swapped in after import', async () => {
+    vi.resetModules()
+    const { encryptNsec } = await import('../../src/crypto/encrypt.js')
+    const { randomBytes } = await import('../../src/crypto/random.js')
+    const hooked = vi.fn((a: Uint8Array) => a.fill(0))
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { getRandomValues: hooked, subtle: globalThis.crypto.subtle },
+      configurable: true,
+    })
+    const opts = { nsecBytes: new Uint8Array(32).fill(1), keyMaterial: new Uint8Array(32).fill(2), credentialId: new Uint8Array([3]) }
+    const a = encryptNsec(opts)
+    const b = encryptNsec(opts)
+    expect(a).not.toBe(b) // distinct IV + salt
+    expect(randomBytes(32).some(x => x !== 0)).toBe(true)
+    expect(hooked).not.toHaveBeenCalled()
+  })
+
+  it('serves requests larger than the 65536-byte Web Crypto quota', async () => {
+    const { randomBytes } = await import('../../src/crypto/random.js')
+    const big = randomBytes(65536 * 2 + 10)
+    expect(big.length).toBe(65536 * 2 + 10)
+    expect(big.subarray(65536 * 2).some(x => x !== 0)).toBe(true)
+  })
+
+  it('importing without Web Crypto does not throw; it falls back to the call-time lookup', async () => {
+    vi.resetModules()
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true })
+    const { randomBytes } = await import('../../src/crypto/random.js')
+    // No CSPRNG at all: the call (not the import) throws, as before.
+    expect(() => randomBytes(8)).toThrow()
+    Object.defineProperty(globalThis, 'crypto', original)
+    expect(randomBytes(8).length).toBe(8)
+  })
+
+  it('WebAuthn challenges come from the captured CSPRNG', async () => {
+    vi.resetModules()
+    vi.doMock('../../src/webauthn/natives.js', () => ({ nativeCreate: undefined, nativeGet: undefined }))
+    const { authenticatePasskey } = await import('../../src/webauthn/authenticate.js')
+    const hooked = vi.fn((a: Uint8Array) => a.fill(0))
+    const get = vi.fn().mockRejectedValue(new Error('stop'))
+    Object.defineProperty(globalThis, 'navigator', { value: { credentials: { get, create: vi.fn() } }, configurable: true })
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: hooked, subtle: original.value?.subtle }, configurable: true })
+    try {
+      await authenticatePasskey({ credentialId: new Uint8Array([1]), rpId: 'keytr.org' }).catch(() => undefined)
+      expect(get).toHaveBeenCalled()
+      const challenge = (get.mock.calls[0][0] as CredentialRequestOptions).publicKey!.challenge as Uint8Array
+      expect(challenge.some(x => x !== 0)).toBe(true)
+      expect(hooked).not.toHaveBeenCalled()
+    } finally {
+      vi.doUnmock('../../src/webauthn/natives.js')
+    }
+  })
+})

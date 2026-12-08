@@ -62,13 +62,13 @@ function setNavigatorForMigration(kihKey: Uint8Array, discoverCredId: Uint8Array
   return { get, create }
 }
 
-function mockRelayReturning(oldEvent: Event, publish: ReturnType<typeof vi.fn>) {
+function mockRelayReturning(oldEvent: Event | Event[], publish: ReturnType<typeof vi.fn>) {
   // Fire callbacks in a microtask (like a real relay) so the SUT has assigned
   // its `sub` handle before oneose() calls sub.close().
   const subscribe = vi.fn((filters: any[], cbs: any) => {
     const sub = { close: vi.fn() }
     queueMicrotask(() => {
-      if (filters[0]['#d']) cbs.onevent(oldEvent)
+      if (filters[0]['#d']) for (const e of [oldEvent].flat()) cbs.onevent(e)
       cbs.oneose()
     })
     return sub
@@ -173,5 +173,59 @@ describe('migrateFromKih', () => {
       relays: ['wss://r.example'], userName: 'a', userDisplayName: 'A', signalOldCredential: false,
     })
     expect(result.deletionPublished).toBe(false)
+  })
+
+  it('F6: a newer attacker event under the same d-tag is skipped; the victim event is migrated and deleted', async () => {
+    const { generateNsec, nsecToHexPubkey } = await import('../src/index.js')
+    const { encryptNsec } = await import('../src/crypto/encrypt.js')
+    const { base64url, base64 } = await import('@scure/base')
+    const nsec = generateNsec()
+    const pubkey = nsecToHexPubkey(nsec)
+    const kihKey = randomBytes(32)
+    const credentialId = randomBytes(16)
+    const oldEvent = await makeOldKihEvent(nsec, kihKey, credentialId)
+    const attackerKey = generateNsec()
+    const now = Math.floor(Date.now() / 1000)
+    const tags = [['d', base64url.encode(credentialId)], ['rp', 'keytr.org'], ['v', '3']]
+    // Poisoned (random blob), copied (victim's blob, attacker author) and a v=1 decoy, all newer.
+    const poisoned = finalizeEvent({ kind: KEYTR_EVENT_KIND, created_at: now + 600, tags, content: base64.encode(randomBytes(93)) }, attackerKey)
+    const copied = finalizeEvent({ kind: KEYTR_EVENT_KIND, created_at: now + 500, tags, content: oldEvent.content }, attackerKey)
+    const decoy = finalizeEvent({
+      kind: KEYTR_EVENT_KIND, created_at: now + 400,
+      tags: [['d', base64url.encode(credentialId)], ['rp', 'keytr.org'], ['v', '1']],
+      content: encryptNsec({ nsecBytes: attackerKey, keyMaterial: kihKey, credentialId, version: 1 }),
+    }, attackerKey)
+
+    setNavigatorForMigration(kihKey, credentialId, randomBytes(32))
+    const publish = vi.fn().mockResolvedValue(undefined)
+    mockRelayReturning([poisoned, oldEvent, copied, decoy], publish)
+
+    const { migrateFromKih } = await import('../src/migrate.js')
+    const result = await migrateFromKih({
+      relays: ['wss://r.example'], userName: 'a', userDisplayName: 'A', signalOldCredential: false,
+    })
+    expect(result.pubkey).toBe(pubkey)
+    expect(result.deletionEvent.tags).toContainEqual(['e', oldEvent.id])
+    expect(result.deletionEvent.tags).toContainEqual(['a', `${KEYTR_EVENT_KIND}:${pubkey}:${result.oldDTag}`])
+  })
+
+  it('F2: refuses to migrate when no candidate is owned by its decrypted key', async () => {
+    const { generateNsec } = await import('../src/index.js')
+    const nsec = generateNsec()
+    const kihKey = randomBytes(32)
+    const credentialId = randomBytes(16)
+    const oldEvent = await makeOldKihEvent(nsec, kihKey, credentialId)
+    // Re-signed by someone else: decrypts, but the author is not the decrypted key.
+    const copied = finalizeEvent({ kind: oldEvent.kind, created_at: oldEvent.created_at, tags: oldEvent.tags, content: oldEvent.content }, generateNsec())
+
+    setNavigatorForMigration(kihKey, credentialId, randomBytes(32))
+    const publish = vi.fn().mockResolvedValue(undefined)
+    mockRelayReturning(copied, publish)
+
+    const { migrateFromKih } = await import('../src/migrate.js')
+    await expect(migrateFromKih({
+      relays: ['wss://r.example'], userName: 'a', userDisplayName: 'A', signalOldCredential: false,
+    })).rejects.toThrow(/does not match event author/)
+    expect(publish).not.toHaveBeenCalled()
   })
 })

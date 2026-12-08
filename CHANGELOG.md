@@ -6,6 +6,21 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Security
+
+Hardening from the 2026-12-08 security audit (`security/fuzz-report-2026-12-08.md`, with the remediation appendix). No key could be read from relay data before or after; the fixes close login denial-of-service paths and harden untrusted-input handling. Blob formats, AAD formats and domain separation are unchanged: existing v1 and v3 events (and experimental v4 payloads) decrypt as before.
+
+- **`loginWithKeytr()` verifies events (F1, breaking for unsigned input).** Each event's NIP-01 id and signature are verified, on a fresh copy of the NIP-01 fields, before any WebAuthn ceremony, and the decrypted key must be the event's author. Pass complete signed events (as `fetchKeytrEvents()` returns them); unsigned `{ kind, content, tags }` templates are now skipped. The second argument may now be an options object, `{ strategy?, skipEventVerification? }`; `skipEventVerification: true` skips only the signature check, for pipelines that already verify. Passing a `KeyStrategy` directly still works.
+- **One bad event no longer aborts login (F3, N2).** A `DecryptionError` or `BlobParseError` on one event is recorded and the next event is tried, as documented. When all fail, the `WebAuthnError` carries every per-event failure in `cause` (an `AggregateError`).
+- **D-tag lookups try every candidate (F6).** KiH `discover()` and `migrateFromKih()` fetch every event under the credential's `d` tag, newest first, and open the first one that is the right version, decrypts and is owned by the decrypted key. A newer attacker event under the same `d` tag (confirmed live on public relays) no longer blocks login or migration. `fetchKeytrEventByDTag()` is deprecated, and events dated more than 15 minutes ahead now rank last in it.
+- **Fail-closed author checks (F2).** `discover()` and `migrateFromKih()` refuse an event with no author `pubkey`, instead of skipping the check.
+- **Bounded relay collection (F5, N5).** Fetches keep at most 200 events per relay per query and drop events with content over 256 KiB; relay timers are cleared on EOSE and after connect/publish.
+- **CSPRNG captured at import (F7).** IVs, HKDF salts and WebAuthn challenges now use a `crypto.getRandomValues` reference taken when keytr is imported, like the WebAuthn natives, so a script that replaces it later cannot force repeated nonces. Importing without Web Crypto (SSR) still does not throw.
+- **Stricter `parseKeytrEvent()` (F4, N3, N4).** Throws `KeytrError` (never a bare `TypeError`) for non-array tags or tag entries, non-string tag elements, more than 64 tags, tag elements over 2048 characters or content over 4096 characters. Duplicate `d`, `rp`, `v`, `algo`, `kdf`, `transports` or `client` tags are rejected. A missing `v` tag is an error (NIP-K1 makes it REQUIRED) instead of defaulting to 1, and `v` must be a plain decimal integer 0–255 (`"1e99"`, `"01"`, `"257"` were read as 1). Unknown `transports` values are dropped.
+- **`strictJson` depth cap (F8).** Nesting deeper than 2000 levels, and any stack overflow while parsing, raise `KeytrError`.
+- **`discover()` tries the newest matching PRF event first (N1)**, instead of the first one a relay returned.
+- Docs: integration guide gains an "Event verification contract" section; architecture and NIP-K1 note why the v1 AAD does not bind the rpId (F10).
+
 ### Experimental (`@sovit.xyz/keytr/experimental`)
 
 Everything in this section is exported only from the new `@sovit.xyz/keytr/experimental` entry point. Its formats, event kinds (31778 and 31779 are provisional) and API may change or be removed in any release, without a migration path. The root entry point and the `crypto`, `webauthn` and `nostr` subpaths export exactly what 0.8.0 exported.

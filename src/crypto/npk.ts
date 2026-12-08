@@ -1,7 +1,8 @@
 import { gcm } from '@noble/ciphers/aes.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { hexToBytes, randomBytes } from '@noble/hashes/utils.js'
+import { hexToBytes } from '@noble/hashes/utils.js'
+import { randomBytes } from './random.js'
 import { KeytrError, DecryptionError, EncryptionError } from '../errors.js'
 import { safeZero } from './builtins.js'
 

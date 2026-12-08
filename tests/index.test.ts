@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { randomBytes } from '@noble/hashes/utils.js'
 import { base64url } from '@scure/base'
+import { finalizeEvent } from 'nostr-tools/pure'
 import type { KeytrCredential, KeyStrategy } from '../src/types.js'
 import { KEYTR_VERSION, KEYTR_KIH_VERSION, KIH_MODE_BYTE, KIH_USER_ID_SIZE } from '../src/types.js'
 
@@ -129,7 +130,8 @@ describe('high-level wiring', () => {
     const kihKey = randomBytes(32)
     const credentialId = randomBytes(16)
     const blob = encryptNsec({ nsecBytes: nsec, keyMaterial: kihKey, credentialId, version: KEYTR_KIH_VERSION })
-    const event = buildKeytrEvent({ credential: fakeCredential(credentialId), encryptedBlob: blob, version: KEYTR_KIH_VERSION })
+    // loginWithKeytr verifies signatures and authorship: sign with the key the blob holds.
+    const event = finalizeEvent(buildKeytrEvent({ credential: fakeCredential(credentialId), encryptedBlob: blob, version: KEYTR_KIH_VERSION }), nsec)
 
     const handle = new Uint8Array(KIH_USER_ID_SIZE)
     handle[0] = KIH_MODE_BYTE
@@ -155,7 +157,8 @@ describe('high-level wiring', () => {
     const prfKey = randomBytes(32)
     const credentialId = randomBytes(16)
     const blob = encryptNsec({ nsecBytes: nsec, keyMaterial: prfKey, credentialId, version: KEYTR_VERSION })
-    const event = buildKeytrEvent({ credential: fakeCredential(credentialId), encryptedBlob: blob, version: KEYTR_VERSION })
+    // loginWithKeytr verifies signatures and authorship: sign with the key the blob holds.
+    const event = finalizeEvent(buildKeytrEvent({ credential: fakeCredential(credentialId), encryptedBlob: blob, version: KEYTR_VERSION }), nsec)
 
     const get = vi.fn().mockResolvedValue({
       type: 'public-key',
@@ -172,9 +175,10 @@ describe('high-level wiring', () => {
   })
 
   it('loginWithKeytr rejects an unsupported event version', async () => {
-    const { buildKeytrEvent, loginWithKeytr } = await import('../src/index.js')
+    const { buildKeytrEvent, loginWithKeytr, generateNsec } = await import('../src/index.js')
     const credentialId = randomBytes(16)
-    const event = buildKeytrEvent({ credential: fakeCredential(credentialId), encryptedBlob: 'AAAA', version: 99 })
+    // Signed, so the version check (not signature verification) is what refuses it.
+    const event = finalizeEvent(buildKeytrEvent({ credential: fakeCredential(credentialId), encryptedBlob: 'AAAA', version: 99 }), generateNsec())
     setNavigator()
     await expect(loginWithKeytr([event])).rejects.toThrow('Unsupported keytr event version 99')
   })

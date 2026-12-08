@@ -1,4 +1,5 @@
 import { bytesToHex } from '@noble/hashes/utils.js'
+import { randomBytes } from '../crypto/random.js'
 import type { AuthenticateOptions, DiscoverOptions, DiscoverResult } from '../types.js'
 import { DEFAULT_RP_ID, PRF_SALT } from '../types.js'
 import { WebAuthnError, PrfNotSupportedError } from '../errors.js'
@@ -41,7 +42,7 @@ export async function authenticatePrf(
 
   const pubKeyOptions: PublicKeyCredentialRequestOptions = {
     rpId,
-    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    challenge: randomBytes(32),
     allowCredentials: [
       {
         type: 'public-key',
@@ -101,7 +102,7 @@ export async function kihAuthenticatePasskey(
 
   const pubKeyOptions: PublicKeyCredentialRequestOptions = {
     rpId,
-    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    challenge: randomBytes(32),
     allowCredentials: [
       {
         type: 'public-key',
@@ -192,7 +193,7 @@ export async function discoverPasskey(
   const prfOptions: CredentialRequestOptions = {
     publicKey: {
       rpId,
-      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      challenge: randomBytes(32),
       allowCredentials: [
         {
           type: 'public-key',
@@ -232,7 +233,7 @@ export async function discoverPasskey(
 async function discoveryAssertion(options?: DiscoverOptions, prfInput?: Uint8Array): Promise<PublicKeyCredential> {
   const pubKeyOptions: PublicKeyCredentialRequestOptions = {
     rpId: options?.rpId ?? DEFAULT_RP_ID,
-    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    challenge: randomBytes(32),
     allowCredentials: [],
     userVerification: 'required',
     timeout: options?.timeout ?? 120000,

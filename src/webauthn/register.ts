@@ -1,4 +1,5 @@
-import { randomBytes, hexToBytes } from '@noble/hashes/utils.js'
+import { hexToBytes } from '@noble/hashes/utils.js'
+import { randomBytes } from '../crypto/random.js'
 import { base64url } from '@scure/base'
 import type { KeytrCredential, RegisterOptions, RegisterResult } from '../types.js'
 import { DEFAULT_RP_ID, DEFAULT_RP_NAME, PRF_SALT, PRF_USER_ID_SIZE } from '../types.js'

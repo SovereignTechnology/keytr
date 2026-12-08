@@ -1,6 +1,6 @@
 import { scrypt } from '@noble/hashes/scrypt.js'
 import { gcm } from '@noble/ciphers/aes.js'
-import { randomBytes } from '@noble/hashes/utils.js'
+import { randomBytes } from '../crypto/random.js'
 import { base64 } from '@scure/base'
 import { EncryptionError, DecryptionError } from '../errors.js'
 

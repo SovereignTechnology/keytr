@@ -13,13 +13,36 @@ export interface RelayOptions {
   timeout?: number
 }
 
+/**
+ * Most events kept from one relay for one query, and the longest event
+ * content kept, in UTF-16 units. A hostile relay can stream any number of
+ * events that match a filter (anyone can sign a kind:31777 with a victim's
+ * d-tag), so collection stops at these bounds. The cap is per relay: one
+ * hostile relay cannot crowd out what an honest relay returns.
+ */
+export const MAX_EVENTS_PER_RELAY = 200
+export const MAX_EVENT_CONTENT_LENGTH = 256 * 1024
+
+/** Events dated further ahead than this are tried last (relays reject ~15 min ahead). */
+const FUTURE_SKEW_SECONDS = 15 * 60
+
+/** Race `promise` against a timeout, and always clear the timer. */
+async function withTimeout<T>(promise: Promise<T>, timeout: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeout)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function connectWithTimeout(url: string, timeout: number): Promise<Relay> {
-  return Promise.race([
-    Relay.connect(url),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`Connect to ${url} timed out`)), timeout)
-    ),
-  ])
+  return withTimeout(Relay.connect(url), timeout, `Connect to ${url} timed out`)
 }
 
 /** Publish a signed keytr event to one or more relays */
@@ -34,12 +57,7 @@ export async function publishKeytrEvent(
     relayUrls.map(async (url) => {
       const relay = await connectWithTimeout(url, timeout)
       try {
-        await Promise.race([
-          relay.publish(event),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Publish timed out')), timeout)
-          ),
-        ])
+        await withTimeout(relay.publish(event), timeout, 'Publish timed out')
       } finally {
         relay.close()
       }
@@ -70,6 +88,17 @@ export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array
   return fetchEvents([{ kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] }], relayUrls, options)
 }
 
+/**
+ * Query relays and return the union of their events, deduplicated by id.
+ *
+ * Authenticity and filter matching are not re-checked here: nostr-tools'
+ * Relay runs verifyEvent() and matchFilters() on every event before
+ * `onevent` sees it (abstract-relay.js), so each event returned is validly
+ * signed and matches `filters`. keytr relies on that and only bounds how much
+ * it keeps: MAX_EVENTS_PER_RELAY events per relay, and events whose content
+ * is longer than MAX_EVENT_CONTENT_LENGTH are dropped before anything parses
+ * them.
+ */
 async function fetchEvents(filters: Filter[], relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
   const timeout = options?.timeout ?? 5000
 
@@ -79,22 +108,34 @@ async function fetchEvents(filters: Filter[], relayUrls: string[], options?: Rel
       try {
         return await new Promise<Event[]>((resolve) => {
           const collected: Event[] = []
-          const sub = relay.subscribe(
+          let done = false
+          let timer: ReturnType<typeof setTimeout> | undefined
+          // eslint-disable-next-line prefer-const
+          let sub: { close: () => void } | undefined
+          const finish = () => {
+            if (done) return
+            done = true
+            clearTimeout(timer)
+            sub?.close()
+            resolve(collected)
+          }
+          sub = relay.subscribe(
             filters,
             {
               onevent(evt) {
+                if (done) return
+                if (typeof evt.content !== 'string' || evt.content.length > MAX_EVENT_CONTENT_LENGTH) return
                 collected.push(evt)
+                if (collected.length >= MAX_EVENTS_PER_RELAY) finish()
               },
               oneose() {
-                sub.close()
-                resolve(collected)
+                finish()
               },
             }
           )
-          setTimeout(() => {
-            sub.close()
-            resolve(collected)
-          }, timeout)
+          // A relay may fire oneose synchronously, before `sub` was assigned.
+          if (done) sub.close()
+          else timer = setTimeout(finish, timeout)
         })
       } finally {
         relay.close()
@@ -118,59 +159,48 @@ async function fetchEvents(filters: Filter[], relayUrls: string[], options?: Rel
   return events
 }
 
+/** Newest first; events dated more than 15 minutes ahead go last; ties by id. */
+function newestFirst(events: Event[]): Event[] {
+  const horizon = Math.floor(Date.now() / 1000) + FUTURE_SKEW_SECONDS
+  const future = (e: Event) => (e.created_at > horizon ? 1 : 0)
+  return [...events].sort(
+    (a, b) => future(a) - future(b) || b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  )
+}
+
 /**
- * Fetch a kind:31777 event by its #d tag (base64url credential ID).
- * Used for KiH mode where we don't have the pubkey upfront.
- * Returns the first matching event, or null if none found.
+ * Fetch every kind:31777 event whose #d tag is `dTag` (a base64url credential
+ * ID), from any author, newest first.
+ *
+ * A d-tag query has no author constraint, so anyone can publish a validly
+ * signed event with a victim's d-tag and date it to sort first. Callers must
+ * therefore try each candidate in turn (decrypt it, then check the decrypted
+ * key owns the event) rather than trust the first one. Events dated more than
+ * 15 minutes in the future are put last; a hostile relay may serve them.
+ */
+export async function fetchKeytrEventsByDTag(
+  dTag: string,
+  relayUrls: string[],
+  options?: RelayOptions
+): Promise<Event[]> {
+  return newestFirst(await fetchEvents([{ kinds: [KEYTR_EVENT_KIND], '#d': [dTag] }], relayUrls, options))
+}
+
+/**
+ * Fetch the single newest kind:31777 event with #d tag `dTag` (base64url
+ * credential ID), from any author, or null if none was found. Events dated
+ * more than 15 minutes ahead rank below all others.
+ *
+ * @deprecated The newest event under a d-tag is not necessarily the user's:
+ * anyone can publish one with the same d-tag and a later created_at, and it
+ * would be returned here. keytr's own flows use the internal
+ * fetchKeytrEventsByDTag(), which returns every candidate so each can be tried.
+ * Prefer fetchKeytrEvents(pubkey) when the author is known.
  */
 export async function fetchKeytrEventByDTag(
   dTag: string,
   relayUrls: string[],
   options?: RelayOptions
 ): Promise<Event | null> {
-  const timeout = options?.timeout ?? 5000
-
-  const results = await Promise.allSettled(
-    relayUrls.map(async (url) => {
-      const relay = await connectWithTimeout(url, timeout)
-      try {
-        return await new Promise<Event | null>((resolve) => {
-          let found: Event | null = null
-          const sub = relay.subscribe(
-            [{ kinds: [KEYTR_EVENT_KIND], '#d': [dTag] }],
-            {
-              onevent(evt) {
-                // Take the most recent (replaceable events: last write wins)
-                if (!found || evt.created_at > found.created_at) {
-                  found = evt
-                }
-              },
-              oneose() {
-                sub.close()
-                resolve(found)
-              },
-            }
-          )
-          setTimeout(() => {
-            sub.close()
-            resolve(found)
-          }, timeout)
-        })
-      } finally {
-        relay.close()
-      }
-    })
-  )
-
-  // Return the most recent event across all relays
-  let best: Event | null = null
-  for (const result of results) {
-    if (result.status === 'fulfilled' && result.value) {
-      if (!best || result.value.created_at > best.created_at) {
-        best = result.value
-      }
-    }
-  }
-
-  return best
+  return (await fetchKeytrEventsByDTag(dTag, relayUrls, options))[0] ?? null
 }

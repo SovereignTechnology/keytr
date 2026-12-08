@@ -39,6 +39,9 @@
     "dev": "vite demo",
     "test": "vitest run",
     "test:watch": "vitest",
+    "fuzz": "vitest run tests/fuzz",
+    "fuzz:long": "FUZZ_RUNS=50000 vitest run tests/fuzz",
+    "test:live": "FUZZ_LIVE=1 vitest run tests/live",
     "lint": "tsc --noEmit"
   },
   "keywords": [
@@ -66,6 +69,7 @@
     "nostr-tools": "2.23.3"
   },
   "devDependencies": {
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "vite": "^6.2.0",
     "vitest": "^3.0.0"
