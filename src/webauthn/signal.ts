@@ -1,4 +1,4 @@
-import { base64url } from '@scure/base'
+import { base64url, base64urlnopad } from '@scure/base'
 
 /**
  * WebAuthn Signal API wrappers (Chrome 132+).
@@ -21,7 +21,7 @@ export async function signalUnknownCredential(
     if (typeof pkc?.signalUnknownCredential !== 'function') return false
     await pkc.signalUnknownCredential({
       rpId,
-      credentialId: base64url.encode(credentialId),
+      credentialId: base64urlnopad.encode(credentialId),
     })
     return true
   } catch {
