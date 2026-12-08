@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { randomBytes, bytesToHex } from '@noble/hashes/utils.js'
-import { base64url } from '@scure/base'
+import { base64url, base64urlnopad } from '@scure/base'
 import { PRF_USER_ID_SIZE } from '../../src/types.js'
 
 // Bypass cached native refs so test mocks on navigator.credentials take effect
@@ -143,6 +143,28 @@ describe('registerPasskey (PRF)', () => {
     ).rejects.toBeInstanceOf(PrfNotSupportedError)
     expect(signal).toHaveBeenCalledOnce()
     expect(signal.mock.calls[0][0]).toMatchObject({ rpId: 'keytr.org' })
+  })
+
+  it.each(['v1', 'stored'])('signals the new %s credential when PRF is disabled', async mode => {
+    const rawId = randomBytes(16)
+    const create = vi.fn().mockResolvedValue({
+      rawId: rawId.buffer,
+      getClientExtensionResults: () => ({ prf: { enabled: false } }),
+    })
+    const get = vi.fn()
+    const signal = vi.fn().mockResolvedValue(undefined)
+    setupGlobals(create, get, signal)
+    const { registerPasskey, registerStoredPasskey } = await import('../../src/webauthn/register.js')
+    const excludeCredentials: PublicKeyCredentialDescriptor[] = [{ type: 'public-key', id: new ArrayBuffer(16) }]
+    const options = { rpId: 'example.com', userName: 'a', userDisplayName: 'A', excludeCredentials }
+    const registration = mode === 'v1'
+      ? registerPasskey({ ...options, pubkey: PUBKEY })
+      : registerStoredPasskey({ ...options, author: PUBKEY })
+    const { PrfNotSupportedError } = await import('../../src/errors.js')
+    await expect(registration).rejects.toBeInstanceOf(PrfNotSupportedError)
+    expect(signal).toHaveBeenCalledExactlyOnceWith({ rpId: options.rpId, credentialId: base64urlnopad.encode(rawId) })
+    expect(create.mock.calls[0][0].publicKey.excludeCredentials).toEqual(excludeCredentials)
+    expect(get).not.toHaveBeenCalled()
   })
 
   it('throws WebAuthnError on a null create result', async () => {
