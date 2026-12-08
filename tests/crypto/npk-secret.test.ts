@@ -9,10 +9,12 @@ import { encodeNpkSecret, decodeNpkSecret, deriveSeedKey, npkSecretKeys, type Np
 import { decryptStoredSecret } from '../../src/stored.js'
 import { NPK_MAX_PLAINTEXT_BYTES, encryptNpkRecord } from '../../src/crypto/npk.js'
 
-// NIP-06 test vector
-const MNEMONIC = 'leader monkey parrot ring guide accident before fence cannon height naive bean'
-const NIP06_SECRET = '7f7ff03d123792d6ac594bfa67bf6d0c0ab55b6b1fdb6249303fe861f1ccba9a'
-const NIP06_PUBKEY = '17162c921dc4d2518f9a101db33695df1afb56ab82f5ff3e5da6eec3ca5cd917'
+import nip06 from '../test-vectors/nip06.json'
+
+// NIP-06 test vector 1
+const MNEMONIC = nip06.mnemonic
+const NIP06_SECRET = nip06.private_key
+const NIP06_PUBKEY = nip06.public_key
 const entropy = bytesToHex(mnemonicToEntropy(MNEMONIC, wordlist))
 const imported = '01'.repeat(32)
 const importedPubkey = getPublicKey(hexToBytes(imported))
@@ -39,8 +41,16 @@ describe('seed secrets', () => {
     expect(deriveSeedKey({ entropy, passphrase: 'x' }).pubkey).not.toBe(NIP06_PUBKEY)
   })
 
+  // Through the vault encoder, which accepts a valid seed: only the entropy decides.
+  const vaultWith = (entropy: string) => () => encodeNpkSecret({ type: 'vault', vault: { seed: { entropy }, accounts: [{ kind: 'key', secret: imported }] } })
+
+  it('accepts valid entropy on the same path (control)', () => {
+    for (const ok of [entropy, 'ab'.repeat(16), 'ab'.repeat(20), 'ab'.repeat(32)]) expect(vaultWith(ok)).not.toThrow()
+  })
+
   it.each(['', 'ab', 'AB'.repeat(16), 'ab'.repeat(15), 'ab'.repeat(17), 'ab'.repeat(33), 'zz'.repeat(16)])('rejects entropy %j', bad => {
-    expect(() => encodeNpkSecret({ type: 'seed', seed: { entropy: bad } })).toThrow()
+    expect(vaultWith(bad)).toThrow(/entropy/)
+    expect(() => encodeNpkSecret({ type: 'seed', seed: { entropy: bad } })).toThrow(/entropy/)
   })
 })
 
@@ -131,3 +141,4 @@ describe('author checks and limits', () => {
     expect(() => decodeNpkSecret('key', new Uint8Array(32))).toThrow()
   })
 })
+

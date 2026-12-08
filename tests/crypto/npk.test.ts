@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { hexToBytes, bytesToHex } from '@noble/hashes/utils.js'
 import { base64 } from '@scure/base'
-import vectors from '../fixtures/passkey-key-mode-vectors.json'
+import vectors from '../test-vectors/passkey-key-mode-vectors.json'
 import {
-  NPK_STORE_PRF_INPUT, NPK_TYPES, NPK_MAX_PLAINTEXT_BYTES,
+  NPK_STORE_PRF_INPUT, NPK_TYPES,
   buildNpkAad, deriveNpkKey, encryptNpkRecord, encryptNpkRecordWith, decryptNpkRecord, npkRecordType,
 } from '../../src/crypto/npk.js'
 import { encryptNsec } from '../../src/crypto/encrypt.js'
@@ -77,9 +77,10 @@ describe('npk1 limits and separation from keytr formats', () => {
   const vault = { ...context, type: 'vault' as const, keyMaterial: prf }
 
   it('accepts 65,536 bytes of plaintext and rejects 65,537', () => {
-    const record = encryptNpkRecord({ ...vault, plaintext: new Uint8Array(NPK_MAX_PLAINTEXT_BYTES).fill(0x20) })
-    expect(decryptNpkRecord({ ...openContext, record, keyMaterial: prf }).plaintext.length).toBe(NPK_MAX_PLAINTEXT_BYTES)
-    expect(() => encryptNpkRecord({ ...vault, plaintext: new Uint8Array(NPK_MAX_PLAINTEXT_BYTES + 1) })).toThrow(/65536/)
+    // Literal lengths: the format fixes this limit, so a changed constant must fail here.
+    const record = encryptNpkRecord({ ...vault, plaintext: new Uint8Array(65536).fill(0x20) })
+    expect(decryptNpkRecord({ ...openContext, record, keyMaterial: prf }).plaintext.length).toBe(65536)
+    expect(() => encryptNpkRecord({ ...vault, plaintext: new Uint8Array(65537) })).toThrow(/65536/)
     const oversized = new Uint8Array(record.length + 1); oversized.set(record)
     expect(() => npkRecordType(oversized)).toThrow()
   })
@@ -89,10 +90,12 @@ describe('npk1 limits and separation from keytr formats', () => {
     expect(() => encryptNpkRecord({ ...context, keyMaterial: prf, plaintext: new Uint8Array() })).toThrow()
   })
 
-  it('uses fresh salt and IV', () => {
+  it('uses a fresh IV and a fresh salt for every record', () => {
     const a = encryptNpkRecord({ ...context, keyMaterial: prf, plaintext: hexToBytes(v.plaintext) })
     const b = encryptNpkRecord({ ...context, keyMaterial: prf, plaintext: hexToBytes(v.plaintext) })
-    expect(bytesToHex(a)).not.toBe(bytesToHex(b))
+    // record = header(5) || iv(12) || hkdf_salt(32) || ciphertext
+    expect(bytesToHex(a.subarray(5, 17))).not.toBe(bytesToHex(b.subarray(5, 17)))
+    expect(bytesToHex(a.subarray(17, 49))).not.toBe(bytesToHex(b.subarray(17, 49)))
   })
 
   it('never opens as a v1 nsec blob or a v4 payload, and v1 blobs never open as npk1', () => {

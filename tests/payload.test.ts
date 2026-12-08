@@ -18,9 +18,10 @@ const credential = { credentialId, credentialIdBase64url: base64url.encode(crede
 const context = { credentialId, pubkey, rpId: credential.rpId, payloadType: 'vault' as const, schema: 'org.example.vault.v1' }
 const key = new Uint8Array(32).fill(4)
 const payload = new TextEncoder().encode('{"accounts":[1,2]}')
-function makeEvent() {
-  const encryptedBlob = encryptPayload({ ...context, keyMaterial: key, payload })
-  return finalizeEvent(buildPayloadEvent({ ...context, credential, encryptedBlob }), secret)
+function makeEvent(bytes = payload, createdAt?: number) {
+  const encryptedBlob = encryptPayload({ ...context, keyMaterial: key, payload: bytes })
+  const template = buildPayloadEvent({ ...context, credential, encryptedBlob })
+  return finalizeEvent(createdAt === undefined ? template : { ...template, created_at: createdAt }, secret)
 }
 beforeEach(() => vi.resetAllMocks())
 
@@ -72,13 +73,18 @@ describe('typed payload flows', () => {
     expect(material.every(n => n === 0)).toBe(true)
   })
   it('discovers the newest payload without npub input and clears PRF material', async () => {
-    const material = key.slice()
-    vi.mocked(discoverPasskey).mockResolvedValue({ credentialId, pubkey, mode: 'prf', keyMaterial: material })
-    const newest = makeEvent()
-    const older = finalizeEvent({ ...newest, created_at: newest.created_at - 1 }, secret)
-    vi.mocked(fetchPayloadEvents).mockResolvedValue([older, newest])
-    expect(await discoverPayload(['wss://example.com'], context)).toEqual({ payload, pubkey })
-    expect(material.every(n => n === 0)).toBe(true)
+    const olderBytes = new TextEncoder().encode('{"accounts":[1]}')
+    const newestBytes = new TextEncoder().encode('{"accounts":[1,2,3]}')
+    const older = makeEvent(olderBytes, 1_700_000_000)
+    const newest = makeEvent(newestBytes, 1_700_000_001)
+    // Either order from the relays: the newest snapshot wins.
+    for (const events of [[older, newest], [newest, older]]) {
+      const material = key.slice()
+      vi.mocked(discoverPasskey).mockResolvedValue({ credentialId, pubkey, mode: 'prf', keyMaterial: material })
+      vi.mocked(fetchPayloadEvents).mockResolvedValue(events)
+      expect(await discoverPayload(['wss://example.com'], context)).toEqual({ payload: newestBytes, pubkey })
+      expect(material.every(n => n === 0)).toBe(true)
+    }
   })
   it.each(['missing', 'network', 'legacy', 'corrupt'] as const)('clears material on %s failure without downgrade', async failure => {
     const material = key.slice()

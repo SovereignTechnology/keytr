@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { hexToBytes, bytesToHex } from '@noble/hashes/utils.js'
-import vectors from '../fixtures/passkey-key-mode-vectors.json'
+import { hexToBytes, bytesToHex, randomBytes } from '@noble/hashes/utils.js'
+import vectors from '../test-vectors/passkey-key-mode-vectors.json'
 import { classifyHandle, buildStoredHandle } from '../../src/webauthn/handle.js'
 import { detectMode } from '../../src/webauthn/kih.js'
 import { PasskeyModeError, KeytrError } from '../../src/errors.js'
@@ -27,10 +27,14 @@ describe('classifyHandle (spec vectors)', () => {
 
 describe('buildStoredHandle', () => {
   it('builds the 37-byte tagged stored handle', () => {
-    const author = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-    const handle = buildStoredHandle(author)
-    expect(bytesToHex(handle)).toBe(vectors.handles.find(h => h.description === 'tagged stored')!.handle)
-    expect(classifyHandle(handle)).toEqual({ mode: 'stored', author })
+    // The vector's handle is "NPK" 01 02 followed by its author.
+    const vector = vectors.handles.find(h => h.description === 'tagged stored')!.handle!
+    const author = vector.slice(10)
+    expect(bytesToHex(buildStoredHandle(author))).toBe(vector)
+    expect(classifyHandle(buildStoredHandle(author))).toEqual({ mode: 'stored', author })
+    const repeated = 'ab'.repeat(32)
+    expect(bytesToHex(buildStoredHandle(repeated))).toBe('4e504b0102' + repeated)
+    expect(classifyHandle(buildStoredHandle(repeated))).toEqual({ mode: 'stored', author: repeated })
   })
 
   it('rejects malformed authors', () => {
@@ -43,18 +47,20 @@ describe('buildStoredHandle', () => {
 describe('detectMode keeps v1 behaviour and types tagged handles', () => {
   it('still reports 32-byte handles as PRF, including ones starting with "NPK", and 33-byte 0x03 handles as KiH', () => {
     expect(detectMode(new Uint8Array(32).fill(9))).toBe('prf')
-    expect(detectMode(hexToBytes('4e504b' + '11'.repeat(29)))).toBe('prf')
+    expect(detectMode(new Uint8Array([0x4e, 0x50, 0x4b, ...randomBytes(29)]))).toBe('prf')
     const kih = new Uint8Array(33); kih[0] = 0x03
     expect(detectMode(kih)).toBe('kih')
   })
 
   it.each([
     ['derived', '4e504b01010100112233445566778899aabbccddeeff', 'derived'],
-    ['unsupported', '4e504b02010000000000000000000000000000000000', 'unsupported'],
+    ['unsupported version', '4e504b02010000000000000000000000000000000000', 'unsupported'],
+    ['unsupported tagged mode', '4e504b0103' + '00'.repeat(32), 'unsupported'],
     ['tagged stored', bytesToHex(buildStoredHandle('ab'.repeat(32))), 'unsupported'],
   ])('throws PasskeyModeError for a %s handle', (_name, handle, reason) => {
     const err = (() => { try { detectMode(hexToBytes(handle)) } catch (e) { return e } })()
     expect(err).toBeInstanceOf(PasskeyModeError)
+    expect(err).toBeInstanceOf(KeytrError)
     expect((err as PasskeyModeError).reason).toBe(reason)
   })
 

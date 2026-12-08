@@ -65,6 +65,13 @@ describe('setupStored', () => {
     expect(verifyEvent(bundle.event)).toBe(true)
     expect(material.every(b => b === 0)).toBe(true)
     expect(secretKey.some(b => b !== 0)).toBe(true)
+
+    // The returned event opens again, with a fresh PRF output, to the same key, author and credential.
+    discovered(buildStoredHandle(author), storePrf.slice())
+    vi.mocked(fetchStoredEvents).mockResolvedValue([bundle.event])
+    const login = await discoverStored(relays, { rpId })
+    expect(login).toMatchObject({ format: 'npk1', author, credentialId, warnings: [] })
+    expect(login.secret).toEqual({ type: 'key', secretKey })
   })
 
   it("uses the vault's default account as author", async () => {

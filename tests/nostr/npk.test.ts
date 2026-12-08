@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { base64 } from '@scure/base'
 import { finalizeEvent } from 'nostr-tools/pure'
-import vectors from '../fixtures/passkey-key-mode-vectors.json'
+import vectors from '../test-vectors/passkey-key-mode-vectors.json'
 import { buildNpkEvent, verifyNpkEvent } from '../../src/nostr/npk.js'
 import { parseKeytrEvent } from '../../src/nostr/event.js'
 

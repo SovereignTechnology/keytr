@@ -39,14 +39,20 @@ describe('registerStoredPasskey', () => {
     expect(result.keyMaterial).toEqual(out)
   })
 
-  it('tries one assertion with the same input when no output came back', async () => {
+  it('tries one assertion with the same input, for the created credential, when no output came back', async () => {
     const out = randomBytes(32)
+    const rawId = randomBytes(16)
     const get = vi.fn().mockResolvedValue({ getClientExtensionResults: () => ({ prf: { results: { first: out.buffer.slice(0) } } }) })
-    setup(created({}), get)
+    setup(created({}, rawId), get)
     const { registerStoredPasskey } = await import('../../src/webauthn/register.js')
     const result = await registerStoredPasskey({ userName: 'a', userDisplayName: 'A', author: AUTHOR })
-    expect(new Uint8Array(get.mock.calls[0][0].publicKey.extensions.prf.eval.first)).toEqual(NPK_STORE_PRF_INPUT)
+    expect(get).toHaveBeenCalledOnce()
+    const request = get.mock.calls[0][0].publicKey
+    expect(request.allowCredentials).toHaveLength(1)
+    expect(new Uint8Array(request.allowCredentials[0].id)).toEqual(rawId)
+    expect(new Uint8Array(request.extensions.prf.eval.first)).toEqual(NPK_STORE_PRF_INPUT)
     expect(result.keyMaterial).toEqual(out)
+    expect(result.credential.credentialId).toEqual(rawId)
   })
 
   it('rejects a malformed author before creating a credential', async () => {

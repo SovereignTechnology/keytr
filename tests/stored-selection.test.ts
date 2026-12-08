@@ -2,7 +2,7 @@ import { it, expect, vi } from 'vitest'
 import { finalizeEvent } from 'nostr-tools/pure'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { encryptNpkRecord } from '../src/crypto/npk.js'
-import vectors from './passkey-conformance-vectors.json'
+import vectors from './test-vectors/passkey-conformance-vectors.json'
 const state = vi.hoisted(() => ({ events: [] as any[] }))
 vi.mock('../src/nostr/relay.js', () => ({ fetchKeytrEvents: vi.fn(async () => state.events), fetchStoredEvents: vi.fn(async () => state.events) }))
 vi.mock('../src/webauthn/authenticate.js', () => ({ discoverStoredPasskey: vi.fn(), authenticatePrf: vi.fn() }))
