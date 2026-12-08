@@ -1,13 +1,25 @@
 # Changelog
 
-## Unreleased
-
-- Add draft PRF-encrypted seed/vault payload APIs with authenticated type/schema metadata and separate event coordinates, preserving existing single-key recovery.
-- Add opt-in support for the Passkey-held Nostr keys proposal: `classifyHandle`, `setupStored`, `discoverStored` and `npk1` key/seed/vault records. Derived, unsupported and unidentified passkeys are refused with `PasskeyModeError`. v1, legacy KiH and v4 formats are unchanged. Adds `@scure/bip39` and `@scure/bip32` as direct dependencies (already used through nostr-tools).
-
 All notable changes to this project will be documented in this file.
 
 This project follows [Semantic Versioning](https://semver.org/).
+
+## Unreleased
+
+### Experimental (`@sovit.xyz/keytr/experimental`)
+
+Everything in this section is exported only from the new `@sovit.xyz/keytr/experimental` entry point. Its formats, event kinds (31778 and 31779 are provisional) and API may change or be removed in any release, without a migration path. The root entry point and the `crypto`, `webauthn` and `nostr` subpaths export exactly what 0.8.0 exported.
+
+- Add PRF-encrypted seed/vault payload APIs (v4, provisional kind 31779) with authenticated type/schema metadata and separate event coordinates, preserving existing single-key recovery.
+- Add support for the Passkey-held Nostr keys proposal: `classifyHandle`, `setupStored`, `discoverStored`, `updateStoredVault` and `npk1` key/vault records on provisional kind 31778 only. Record type 0x02 (seed) is reserved and refused. Derived, unsupported and unidentified passkeys are refused with `PasskeyModeError`. Vault numbers a JavaScript number cannot hold exactly come back as `RawNumber` and are written back unchanged. Adds `@scure/bip39` and `@scure/bip32` as direct dependencies (already used through nostr-tools).
+
+### Changed
+
+- `setup()`, `setupKeytr()` and `addBackupGateway()` (any PRF registration) now throw `PrfNotSupportedError` at once when the browser reports `prf.enabled === false` for the new credential, without the follow-up assertion, and signal the new credential as unknown so it leaves the passkey picker. Before, a follow-up assertion was tried first.
+- `discover()` and `detectMode()` throw a `KeytrError` subclass, `PasskeyModeError`, for the tagged handles of the passkey-held keys proposal: reason `stored` (open it with `discoverStored()`), `derived` or `unsupported`.
+- `loginWithKeytr()` skips events that are not kind 31777, carry an unsupported `v` tag or cannot be parsed, instead of stopping at the first one.
+- `setup()` accepts `excludeCredentials`, and every PRF registration passes it to `navigator.credentials.create()`.
+- `signalUnknownCredential()` sends the credential ID as unpadded base64url, as WebAuthn defines it.
 
 ## [0.8.0] - 2026-07-03
 
