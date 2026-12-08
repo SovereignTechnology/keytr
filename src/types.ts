@@ -74,8 +74,8 @@ export interface EncryptedNsecBlob {
 }
 
 /** A kind:31777 event payload (before signing) */
-export interface KeytrEventTemplate<Kind extends number = typeof KEYTR_EVENT_KIND> {
-  kind: Kind
+export interface KeytrEventTemplate {
+  kind: typeof KEYTR_EVENT_KIND
   content: string  // base64-encoded EncryptedNsecBlob
   tags: string[][]
   created_at: number
@@ -108,8 +108,6 @@ export interface PrfSupportInfo {
 
 /** Passkey registration options */
 export interface RegisterOptions {
-  /** Known credentials to protect when creating a new passkey. */
-  excludeCredentials?: PublicKeyCredentialDescriptor[]
   /**
    * Relying Party ID. This determines which clients can decrypt.
    *
@@ -186,10 +184,10 @@ export interface AuthenticateOptions {
 }
 
 /** Full encrypt-and-wrap result */
-export interface KeytrBundle<Kind extends number = typeof KEYTR_EVENT_KIND> {
+export interface KeytrBundle {
   credential: KeytrCredential
   encryptedBlob: string
-  eventTemplate: KeytrEventTemplate<Kind>
+  eventTemplate: KeytrEventTemplate
 }
 
 /** Pluggable key derivation strategy */
