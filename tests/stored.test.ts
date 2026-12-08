@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { base64url } from '@scure/base'
-import { finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure'
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure'
 import { registerStoredPasskey } from '../src/webauthn/register.js'
 import { authenticatePrf, discoverStoredPasskey } from '../src/webauthn/authenticate.js'
 import { fetchKeytrEvents, fetchStoredEvents } from '../src/nostr/relay.js'
@@ -84,6 +84,20 @@ describe('setupStored', () => {
     const login = await discoverStored(relays, { rpId })
     expect(login).toMatchObject({ format: 'npk1', author, credentialId, rpId, createdAt: bundle.event.created_at, warnings: [] })
     expect(login.secret).toEqual({ type: 'key', secretKey })
+  })
+
+  it('opens what it wrote: a random key round trips with a fresh PRF output', async () => {
+    // Not repeated bytes, so a record that reorders or truncates the key cannot pass.
+    const key = generateSecretKey()
+    const keyAuthor = getPublicKey(key)
+    const expected = key.slice()
+    vi.mocked(registerStoredPasskey).mockResolvedValue({ credential, keyMaterial: storePrf.slice() })
+    const bundle = await setupStored({ type: 'key', secretKey: key }, user)
+    discovered(buildStoredHandle(keyAuthor), storePrf.slice())
+    vi.mocked(fetchStoredEvents).mockResolvedValue([bundle.event])
+    const login = await discoverStored(relays, { rpId })
+    expect(login).toMatchObject({ format: 'npk1', author: keyAuthor, credentialId, rpId, warnings: [] })
+    expect(login.secret).toEqual({ type: 'key', secretKey: expected })
   })
 
   it('fixes the record type before the passkey prompt', async () => {
