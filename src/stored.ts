@@ -237,6 +237,12 @@ export async function discoverStored(
 }
 
 /**
+ * The newest `created_at` updateStoredVault() has issued for each passkey in
+ * this JavaScript context, so two updates made from one login never tie.
+ */
+const issued = new Map<string, number>()
+
+/**
  * Write a newer vault for an existing tagged stored passkey, without
  * registering a new one: one targeted assertion for the stored-mode PRF input,
  * a new npk1 record and a signed event. Nothing is published.
@@ -244,9 +250,11 @@ export async function discoverStored(
  * `previous` is what discoverStored() returned for this passkey. Its handle
  * fixes the author, so the new vault must still hold the author's account;
  * that account signs the event, and it need not stay the default. The event's
- * `created_at` is later than every record discovery saw for this passkey,
- * even within the same second, so discoverStored() selects it as the newest
- * vault. The vault is checked before the passkey prompt.
+ * `created_at` is later than every record discovery saw for this passkey and
+ * than every update made earlier in this page, even within the same second, so
+ * discoverStored() selects it as the newest vault. That memory ends with the
+ * page: after a reload, take a fresh discoverStored() result first. The vault
+ * is checked before the passkey prompt.
  */
 export async function updateStoredVault(
   vault: NpkVault,
@@ -266,7 +274,9 @@ export async function updateStoredVault(
         "The vault no longer holds this passkey's author account. Its handle fixes the author: " +
           'keep that account, or create a new stored passkey with setupStored()'
       )
-    const created_at = Math.max(Math.floor(Date.now() / 1000), createdAt! + 1)
+    const passkey = `${rpId}:${author}:${base64url.encode(credentialId)}`
+    const created_at = Math.max(Math.floor(Date.now() / 1000), createdAt! + 1, (issued.get(passkey) ?? 0) + 1)
+    issued.set(passkey, created_at) // reserved before the await, so concurrent calls differ too
     const keyMaterial = await authenticatePrf({ credentialId, rpId, ...options }, NPK_STORE_PRF_INPUT)
     try {
       const record = encryptNpkRecord({ type: 'vault', rpId, author, credentialId, plaintext, keyMaterial })

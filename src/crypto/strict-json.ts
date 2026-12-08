@@ -7,7 +7,9 @@ function decimal(text: string): string {
   const [, sign, int, fraction = '', exponent = '0'] = NUMBER.exec(text)!
   const all = (int + fraction).replace(/^0+/, '')
   if (!all) return '0'
-  const digits = all.replace(/0+$/, '')
+  let end = all.length
+  while (all[end - 1] === '0') end-- // a loop: /0+$/ is quadratic on long inner zero runs
+  const digits = all.slice(0, end)
   return `${sign}${digits}e${Number(exponent) - fraction.length + all.length - digits.length}`
 }
 
@@ -113,6 +115,8 @@ export function stringifyJson(value: unknown): string {
   const text = JSON.stringify(value, function (_key, member) {
     if (member === null || typeof member !== 'object') return member
     if (Array.isArray(member)) return member.map((item) => (item instanceof RawNumber ? placeholder(item) : item))
+    // Boxed primitives and other built-ins keep JSON.stringify's own handling.
+    if (Object.prototype.toString.call(member) !== '[object Object]') return member
     const copy: Record<string, unknown> = {}
     for (const name of Object.keys(member)) {
       const item = member[name]
@@ -123,9 +127,13 @@ export function stringifyJson(value: unknown): string {
     }
     return copy
   })
-  return sources.reduce((out, source, i) => {
-    const quoted = JSON.stringify(`keytr-raw-number:${nonce}:${i}`)
-    if (out.split(quoted).length !== 2) throw new Error('RawNumber placeholder collision')
-    return out.replace(quoted, source)
-  }, text)
+  const restored = new Set<number>()
+  const out = text.replace(new RegExp(`"keytr-raw-number:${nonce}:(\\d+)"`, 'g'), (_match, index) => {
+    const i = Number(index)
+    if (i >= sources.length || restored.has(i)) throw new Error('RawNumber placeholder collision')
+    restored.add(i)
+    return sources[i]
+  })
+  if (restored.size !== sources.length) throw new Error('RawNumber placeholder collision')
+  return out
 }

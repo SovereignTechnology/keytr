@@ -182,6 +182,21 @@ describe('numbers in vault application data', () => {
     expect(() => encodeNpkSecret({ type: 'vault', vault: { ...secret.vault, accounts: [{ ...secret.vault.accounts[0], n: spread }] } })).toThrow()
   })
 
+  it('puts many of them back, each in its own place', () => {
+    const many = Array.from({ length: 2000 }, (_, i) => `1e${400 + i}`)
+    const long = `{"accounts":[{"kind":"key","secret":"${imported}"}],"ext":{"org.example":[${many.join(',')}]}}`
+    const secret = decodeNpkSecret('vault', new TextEncoder().encode(long))
+    expect(new TextDecoder().decode(encodeNpkSecret(secret))).toBe(long)
+  })
+
+  it('writes boxed primitives in application data as JSON.stringify does', () => {
+    const vault = {
+      accounts: [{ kind: 'key', secret: imported }],
+      ext: { 'org.example': { n: new Number(3), b: new Boolean(false), s: new String('x'), list: [new Number(4)] } },
+    }
+    expect(new TextDecoder().decode(encodeNpkSecret({ type: 'vault', vault }))).toBe(JSON.stringify(vault))
+  })
+
   it('keeps a member named __proto__ as data', () => {
     const proto = `{"accounts":[{"kind":"key","secret":"${imported}"}],"ext":{"__proto__":{"big":${inexact[0]}}}}`
     const secret = decodeNpkSecret('vault', new TextEncoder().encode(proto)) as Extract<NpkSecret, { type: 'vault' }>

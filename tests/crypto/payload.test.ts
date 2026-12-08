@@ -34,11 +34,14 @@ describe('typed PRF payloads', () => {
     }
   })
   it('rejects corrupted and unknown-version ciphertext', () => {
-    const blob = base64.decode(encryptPayload({ ...context, keyMaterial, payload: bytes }))
-    blob[blob.length - 1] ^= 1
-    expect(() => decryptPayload({ ...context, keyMaterial, encryptedBlob: base64.encode(blob) })).toThrow()
-    blob[0] = 3
-    expect(() => decryptPayload({ ...context, keyMaterial, encryptedBlob: base64.encode(blob) })).toThrow()
+    const encryptedBlob = encryptPayload({ ...context, keyMaterial, payload: bytes })
+    const corrupted = base64.decode(encryptedBlob)
+    corrupted[corrupted.length - 1] ^= 1
+    expect(() => decryptPayload({ ...context, keyMaterial, encryptedBlob: base64.encode(corrupted) })).toThrow()
+    // Ciphertext and tag intact: only the version byte differs, so only the version check can refuse it.
+    const otherVersion = base64.decode(encryptedBlob)
+    otherVersion[0] = 3
+    expect(() => decryptPayload({ ...context, keyMaterial, encryptedBlob: base64.encode(otherVersion) })).toThrow()
   })
   it('bounds payloads, base64, credentials and schema before crypto', () => {
     for (const payload of [new Uint8Array(), new Uint8Array(MAX_PAYLOAD_BYTES + 1)]) expect(() => encryptPayload({ ...context, keyMaterial, payload })).toThrow()

@@ -267,6 +267,17 @@ describe('updateStoredVault', () => {
     expect((await updateStoredVault(vaultOf(), previous)).event.created_at).toBe(now + 3601)
   })
 
+  it('never ties two updates made from the same login', async () => {
+    // Dated ahead of this clock, so only the memory of earlier updates separates them.
+    const result = await login([vaultEvent(vaultOf(), now + 3600)])
+    const previous = { ...result, credentialId: new Uint8Array(16).fill(0xbb) } // a passkey no other test updates
+    vi.mocked(authenticatePrf).mockImplementation(async () => storePrf.slice())
+    const together = await Promise.all([updateStoredVault(vaultOf(), previous), updateStoredVault(vaultOf(), previous)])
+    const later = await updateStoredVault(vaultOf(), { ...previous })
+    expect([...together, later].map(u => u.event.created_at)).toEqual([now + 3601, now + 3602, now + 3603])
+    expect(previous.createdAt).toBe(now + 3600)
+  })
+
   it('signs with the author account when it is no longer the default', async () => {
     const previous = await login([vaultEvent(vaultOf(), now - 1)])
     vi.mocked(authenticatePrf).mockResolvedValue(storePrf.slice())
