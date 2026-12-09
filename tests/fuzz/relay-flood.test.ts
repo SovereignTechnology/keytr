@@ -230,4 +230,29 @@ describe('relay flood handling (mocked relay, faithful filtering)', () => {
   it('rejects a malformed author hint', async () => {
     await expect(fetchKeytrEventsByDTag('X', ['wss://mock.example'], undefined, 'NPUB')).rejects.toThrow(/64-character lowercase hex/)
   })
+
+  it('a page of oversized events does not end paging: the older genuine event is still fetched (F6)', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const victim = finalizeEvent(
+      { kind: 31777, created_at: now - 86_400, tags: [['d', 'BIG'], ['rp', 'keytr.org'], ['v', '3']], content: 'dmVjdGlt' },
+      generateSecretKey(),
+    )
+    const oversized = dTagFlood('BIG', MAX_EVENTS_PER_RELAY, now).map(e => ({ ...e, content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH + 1) }))
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = [victim, ...oversized]
+    const all = await fetchKeytrEventsByDTag('BIG', ['wss://mock.example'])
+    expect(all.map(e => e.id)).toEqual([victim.id]) // oversized ones dropped, but paged past
+  })
+
+  it('oversized events count toward the per-relay paging cap (F5/F6)', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const oversized = dTagFlood('BIGCAP', MAX_DTAG_CANDIDATES_PER_RELAY + 400, now)
+      .map((e, i) => (i < MAX_DTAG_CANDIDATES_PER_RELAY ? { ...e, content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH + 1) } : e))
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = oversized
+    Relay.subscriptions = 0
+    expect(await fetchKeytrEventsByDTag('BIGCAP', ['wss://mock.example'])).toEqual([])
+    // Inclusive `until` re-sends one boundary event per page, so 199 new per page after the first.
+    expect(Relay.subscriptions).toBe(Math.ceil((MAX_DTAG_CANDIDATES_PER_RELAY - 1) / (MAX_EVENTS_PER_RELAY - 1)))
+  })
 })

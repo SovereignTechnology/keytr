@@ -8,7 +8,6 @@ import { PAYLOAD_EVENT_KIND } from './payload.js'
 import { RelayError } from '../errors.js'
 import { assertAuthorHint } from '../candidates.js'
 import { MAX_KEYTR_CONTENT_LENGTH, MAX_KEYTR_EVENT_TAGS } from './event.js'
-import { NPK_MAX_RECORD_BYTES } from '../crypto/npk.js'
 
 /** Options for relay operations */
 export interface RelayOptions {
@@ -57,9 +56,15 @@ const GENERIC_LIMITS: EventLimits = { content: MAX_EVENT_CONTENT_LENGTH, tags: M
 export const MAX_KEYTR_TAG_UNITS = 16 * 1024
 const KEYTR_LIMITS: EventLimits = { content: MAX_KEYTR_CONTENT_LENGTH, tags: MAX_KEYTR_EVENT_TAGS, tagUnits: MAX_KEYTR_TAG_UNITS }
 
-/** kind:31778: verifyNpkEvent() rejects base64 content longer than one record. */
-export const MAX_NPK_CONTENT_LENGTH = 4 * Math.ceil(NPK_MAX_RECORD_BYTES / 3)
-const NPK_LIMITS: EventLimits = { ...GENERIC_LIMITS, content: MAX_NPK_CONTENT_LENGTH }
+/**
+ * kinds 31778 and 31779: no size filter. Both queries name the author, and
+ * nostr-tools only delivers events that match the filter and carry a valid
+ * signature, so every event is one the user signed. Their readers treat the
+ * newest record as authoritative and refuse a malformed newest one rather
+ * than fall back to an older copy (rollback protection); dropping an
+ * oversized newest event here would hide it from that check.
+ */
+const AUTHOR_SIGNED_ONLY: EventLimits = { content: Infinity, tags: Infinity, tagUnits: Infinity }
 
 function hasBoundedTags(tags: unknown, limits: EventLimits): boolean {
   if (!Array.isArray(tags) || tags.length > limits.tags) return false
@@ -131,19 +136,31 @@ export async function fetchKeytrEvents(pubkey: string, relayUrls: string[], opti
 }
 
 export function fetchPayloadEvents(pubkey: string, coordinate: string, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
-  return fetchEvents([{ kinds: [PAYLOAD_EVENT_KIND], authors: [pubkey], '#d': [coordinate] }], relayUrls, options, GENERIC_LIMITS)
+  return fetchEvents([{ kinds: [PAYLOAD_EVENT_KIND], authors: [pubkey], '#d': [coordinate] }], relayUrls, options, AUTHOR_SIGNED_ONLY)
 }
 
 /** Fetch a stored passkey's npk1 records (kind 31778 only). */
 export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
   const id = base64urlnopad.encode(credentialId)
-  return fetchEvents([{ kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] }], relayUrls, options, NPK_LIMITS)
+  return fetchEvents([{ kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] }], relayUrls, options, AUTHOR_SIGNED_ONLY)
 }
 
-/** One subscription: collect until EOSE, the per-relay cap or the deadline. */
-function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeout: number): Promise<Event[]> {
-  return new Promise<Event[]>((resolve) => {
+/** What one subscription delivered: the events kept, and every event's id and date. */
+interface Page {
+  kept: Event[]
+  /** Every event received, kept or dropped for size: paging decisions use these. */
+  received: { id: string; created_at: number }[]
+}
+
+/**
+ * One subscription: collect until EOSE, MAX_EVENTS_PER_RELAY events received
+ * (kept or not), or the deadline. Events over `limits` are dropped, but still
+ * counted, so a page of oversized events is not mistaken for the end.
+ */
+function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeout: number): Promise<Page> {
+  return new Promise<Page>((resolve) => {
     const collected: Event[] = []
+    const received: Page['received'] = []
     let done = false
     let timer: ReturnType<typeof setTimeout> | undefined
     // eslint-disable-next-line prefer-const
@@ -153,17 +170,18 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeo
       done = true
       clearTimeout(timer)
       sub?.close()
-      resolve(collected)
+      resolve({ kept: collected, received })
     }
     sub = relay.subscribe(
       filters,
       {
         onevent(evt) {
           if (done) return
-          if (typeof evt.content !== 'string' || evt.content.length > limits.content) return
-          if (!hasBoundedTags(evt.tags, limits)) return
-          collected.push(evt)
-          if (collected.length >= MAX_EVENTS_PER_RELAY) finish()
+          received.push({ id: evt.id, created_at: evt.created_at })
+          if (typeof evt.content === 'string' && evt.content.length <= limits.content && hasBoundedTags(evt.tags, limits)) {
+            collected.push(evt)
+          }
+          if (received.length >= MAX_EVENTS_PER_RELAY) finish()
         },
         oneose() {
           finish()
@@ -178,22 +196,25 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeo
 
 /**
  * Page backwards through one relay: each page asks for events at or before
- * the oldest one seen so far (`until`, inclusive, so same-second events are
- * not skipped; duplicates are dropped). Stops at a short page, a page with
- * nothing new, `maxEvents`, or the deadline.
+ * the oldest one received so far (`until`, inclusive, so same-second events
+ * are not skipped; duplicates are dropped). Paging is driven by what the
+ * relay sent, not by what was kept, so a page of oversized events does not
+ * end it. Stops at a short page, a page with nothing new, `maxReceived`
+ * events received, or the deadline.
  */
 async function collectPaged(
   relay: Relay,
   filters: Filter[],
   limits: EventLimits,
   timeout: number,
-  maxEvents: number
+  maxReceived: number
 ): Promise<Event[]> {
   const deadline = Date.now() + timeout
   const seen = new Set<string>()
+  const keptIds = new Set<string>()
   const kept: Event[] = []
   let until: number | undefined
-  while (kept.length < maxEvents) {
+  while (seen.size < maxReceived) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
     const pageFilters = filters.map(f => (until === undefined
@@ -201,14 +222,19 @@ async function collectPaged(
       : { ...f, limit: MAX_EVENTS_PER_RELAY, until }))
     const page = await collectPage(relay, pageFilters, limits, remaining)
     let fresh = 0
-    for (const evt of page) {
-      if (until === undefined || evt.created_at < until) until = evt.created_at
-      if (seen.has(evt.id) || kept.length >= maxEvents) continue
-      seen.add(evt.id)
-      kept.push(evt)
+    for (const { id, created_at } of page.received) {
+      if (until === undefined || created_at < until) until = created_at
+      if (seen.has(id) || seen.size >= maxReceived) continue
+      seen.add(id)
       fresh++
     }
-    if (fresh === 0 || page.length < MIN_FULL_PAGE) break
+    for (const evt of page.kept) {
+      // Only events counted within maxReceived are kept, each once.
+      if (!seen.has(evt.id) || keptIds.has(evt.id)) continue
+      keptIds.add(evt.id)
+      kept.push(evt)
+    }
+    if (fresh === 0 || page.received.length < MIN_FULL_PAGE) break
   }
   return kept
 }
@@ -238,7 +264,7 @@ async function fetchEvents(
       const relay = await connectWithTimeout(url, timeout)
       try {
         return pagedMax === undefined
-          ? await collectPage(relay, filters, limits, timeout)
+          ? (await collectPage(relay, filters, limits, timeout)).kept
           : await collectPaged(relay, filters, limits, timeout, pagedMax)
       } finally {
         relay.close()

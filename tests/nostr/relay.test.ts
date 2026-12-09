@@ -11,7 +11,7 @@ vi.mock('nostr-tools/relay', () => ({
 
 import {
   publishKeytrEvent, fetchKeytrEvents, fetchKeytrEventByDTag, fetchPayloadEvents, fetchStoredEvents,
-  MAX_EVENT_TAGS, MAX_EVENT_TAG_UNITS, MAX_KEYTR_TAG_UNITS, MAX_EVENT_CONTENT_LENGTH, MAX_NPK_CONTENT_LENGTH,
+  MAX_EVENT_TAGS, MAX_EVENT_CONTENT_LENGTH, MAX_KEYTR_TAG_UNITS,
 } from '../../src/nostr/relay.js'
 import { MAX_KEYTR_EVENT_TAGS, MAX_KEYTR_CONTENT_LENGTH } from '../../src/nostr/event.js'
 import { Relay } from 'nostr-tools/relay'
@@ -128,21 +128,31 @@ describe('fetchKeytrEvents', () => {
     expect(close).toHaveBeenCalled()
   })
 
-  // Per-kind limits: kind 31777 is held to what parseKeytrEvent() can accept.
+  // kind 31777 is held to what parseKeytrEvent() can accept. kinds 31778 and
+  // 31779 are author-bound and size-unfiltered, so their readers' rollback
+  // checks see an oversized newest record instead of an older copy.
   const fetchers = {
     31777: fetchKeytrEvents,
     31778: (author: string, urls: string[]) => fetchStoredEvents(author, new Uint8Array([1]), urls),
     31779: (author: string, urls: string[]) => fetchPayloadEvents(author, 'coordinate', urls),
   } as const
-  const limits = {
-    31777: { tags: MAX_KEYTR_EVENT_TAGS, tagUnits: MAX_KEYTR_TAG_UNITS, content: MAX_KEYTR_CONTENT_LENGTH },
-    31778: { tags: MAX_EVENT_TAGS, tagUnits: MAX_EVENT_TAG_UNITS, content: MAX_NPK_CONTENT_LENGTH },
-    31779: { tags: MAX_EVENT_TAGS, tagUnits: MAX_EVENT_TAG_UNITS, content: MAX_EVENT_CONTENT_LENGTH },
-  } as const
 
-  it.each([31777, 31778, 31779] as const)('bounds collected tags for kind %i', async (kind) => {
+  function relayDelivering(events: Event[]) {
+    mockRelay.connect.mockResolvedValue({
+      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void; oneose: () => void }) => {
+        events.forEach(e => callbacks.onevent(e))
+        callbacks.oneose()
+        return { close: vi.fn() }
+      },
+      close: vi.fn(),
+    })
+  }
+
+  it('bounds collected tags for kind 31777', async () => {
+    const kind = 31777
     const fetch = fetchers[kind]
-    const { tags: maxTags, tagUnits } = limits[kind]
+    const maxTags = MAX_KEYTR_EVENT_TAGS
+    const tagUnits = MAX_KEYTR_TAG_UNITS
     const edge = fakeEvent({ kind, tags: Array.from({ length: maxTags }, () => ['x']) })
     const full = 'é'.repeat(tagUnits - 5)
     const payloadEdge = fakeEvent({ kind, id: 'payload-edge', tags: [['x', 'y'], [full]] })
@@ -152,33 +162,27 @@ describe('fetchKeytrEvents', () => {
       [['x', 'y'], [full + 'é']],
       [Array<string>(tagUnits + 1).fill('')],
     ]
-    mockRelay.connect.mockResolvedValue({
-      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void; oneose: () => void }) => {
-        rejected.forEach((tags, i) => callbacks.onevent(fakeEvent({ kind, id: String(i), tags: tags as Event['tags'] })))
-        callbacks.onevent(edge)
-        callbacks.onevent(payloadEdge)
-        callbacks.oneose()
-        return { close: vi.fn() }
-      },
-      close: vi.fn(),
-    })
+    relayDelivering([
+      ...rejected.map((tags, i) => fakeEvent({ kind, id: String(i), tags: tags as Event['tags'] })),
+      edge,
+      payloadEdge,
+    ])
     await expect(fetch(edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge, payloadEdge])
   })
 
-  it.each([31777, 31778, 31779] as const)('bounds collected content for kind %i', async (kind) => {
-    const max = limits[kind].content
-    const edge = fakeEvent({ kind, id: 'edge', content: 'A'.repeat(max) })
-    const over = fakeEvent({ kind, id: 'over', content: 'A'.repeat(max + 1) })
-    mockRelay.connect.mockResolvedValue({
-      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void; oneose: () => void }) => {
-        callbacks.onevent(over)
-        callbacks.onevent(edge)
-        callbacks.oneose()
-        return { close: vi.fn() }
-      },
-      close: vi.fn(),
-    })
-    await expect(fetchers[kind](edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge])
+  it('bounds collected content for kind 31777', async () => {
+    const edge = fakeEvent({ id: 'edge', content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH) })
+    const over = fakeEvent({ id: 'over', content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH + 1) })
+    relayDelivering([over, edge])
+    await expect(fetchKeytrEvents(edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge])
+  })
+
+  it.each([31778, 31779] as const)('keeps oversized author-signed kind %i events for the reader\'s rollback check', async (kind) => {
+    const bigContent = fakeEvent({ kind, id: 'big-content', created_at: 1700000002, content: 'A'.repeat(MAX_EVENT_CONTENT_LENGTH + 1) })
+    const manyTags = fakeEvent({ kind, id: 'many-tags', created_at: 1700000001, tags: Array.from({ length: MAX_EVENT_TAGS + 1 }, () => ['x']) })
+    const older = fakeEvent({ kind, id: 'older', created_at: 1700000000 })
+    relayDelivering([bigContent, manyTags, older])
+    await expect(fetchers[kind](older.pubkey, ['wss://relay.example'])).resolves.toEqual([bigContent, manyTags, older])
   })
 
   it('deduplicates events across relays', async () => {
