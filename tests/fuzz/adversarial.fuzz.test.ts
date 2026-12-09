@@ -36,6 +36,7 @@ import { loginWithKeytr, discover } from '../../src/index.js'
 import { KeytrError, WebAuthnError } from '../../src/errors.js'
 import { parseKeytrEvent } from '../../src/nostr/event.js'
 import { encryptNsec } from '../../src/crypto/encrypt.js'
+import { decryptNsec } from '../../src/crypto/decrypt.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { base64url } from '@scure/base'
 
@@ -261,6 +262,22 @@ describe('FINDING F2 — author checks are fail-closed', () => {
 })
 
 describe('FINDING F4 — malformed event tags raise KeytrError, never TypeError', () => {
+  it('preserves algo and kdf metadata without using it to decrypt kind 31777', async () => {
+    const algorithm = 'unrecognized-algorithm'
+    const kdf = 'unrecognized-kdf'
+    const event = finalizeEvent({
+      kind: 31777,
+      created_at: 1750000000,
+      tags: [['d', D_TAG], ['rp', 'keytr.org'], ['v', '1'], ['algo', algorithm], ['kdf', kdf]],
+      content: blobFor(CRED_ID),
+    }, nsecBytes)
+    const parsed = parseKeytrEvent(event)
+    expect(parsed).toMatchObject({ algorithm, kdf })
+    expect(decryptNsec({ ...parsed, keyMaterial: keyMaterial() })).toEqual(nsecBytes)
+    authenticateMock.mockResolvedValueOnce(keyMaterial())
+    await expect(loginWithKeytr([event])).resolves.toMatchObject({ nsecBytes })
+  })
+
   beforeEach(() => vi.clearAllMocks())
 
   it('tags missing: loginWithKeytr reports a KeytrError per event, never a TypeError', async () => {

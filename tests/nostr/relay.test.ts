@@ -9,7 +9,10 @@ vi.mock('nostr-tools/relay', () => ({
   },
 }))
 
-import { publishKeytrEvent, fetchKeytrEvents, fetchKeytrEventByDTag, fetchPayloadEvents, fetchStoredEvents } from '../../src/nostr/relay.js'
+import {
+  publishKeytrEvent, fetchKeytrEvents, fetchKeytrEventByDTag, fetchPayloadEvents, fetchStoredEvents,
+  MAX_EVENT_TAGS, MAX_EVENT_TAG_UNITS,
+} from '../../src/nostr/relay.js'
 import { Relay } from 'nostr-tools/relay'
 
 const mockRelay = Relay as unknown as { connect: ReturnType<typeof vi.fn> }
@@ -122,6 +125,33 @@ describe('fetchKeytrEvents', () => {
     expect(result).toHaveLength(1)
     expect(result[0]).toEqual(event)
     expect(close).toHaveBeenCalled()
+  })
+
+  it.each([
+    [31777, fetchKeytrEvents],
+    [31778, (author: string, urls: string[]) => fetchStoredEvents(author, new Uint8Array([1]), urls)],
+    [31779, (author: string, urls: string[]) => fetchPayloadEvents(author, 'coordinate', urls)],
+  ] as const)('bounds collected tags for kind %i', async (kind, fetch) => {
+    const edge = fakeEvent({ kind, tags: Array.from({ length: MAX_EVENT_TAGS }, () => ['x']) })
+    const full = 'é'.repeat(MAX_EVENT_TAG_UNITS - 5)
+    const payloadEdge = fakeEvent({ kind, id: 'payload-edge', tags: [['x', 'y'], [full]] })
+    const rejected: unknown[] = [
+      null, ['x'], [[]], [['x', 1]],
+      [...edge.tags, ['x']],
+      [['x', 'y'], [full + 'é']],
+      [Array<string>(MAX_EVENT_TAG_UNITS + 1).fill('')],
+    ]
+    mockRelay.connect.mockResolvedValue({
+      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void; oneose: () => void }) => {
+        rejected.forEach((tags, i) => callbacks.onevent(fakeEvent({ kind, id: String(i), tags: tags as Event['tags'] })))
+        callbacks.onevent(edge)
+        callbacks.onevent(payloadEdge)
+        callbacks.oneose()
+        return { close: vi.fn() }
+      },
+      close: vi.fn(),
+    })
+    await expect(fetch(edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge, payloadEdge])
   })
 
   it('deduplicates events across relays', async () => {

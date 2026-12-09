@@ -44,6 +44,29 @@ describe('captured CSPRNG (F7)', () => {
     expect(big.subarray(65536 * 2).some(x => x !== 0)).toBe(true)
   })
 
+  it('fills every chunk without calling a replacement subarray', async () => {
+    const fill = vi.fn((a: Uint8Array) => a.fill(0x42))
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { getRandomValues: fill },
+      configurable: true,
+    })
+    const { randomBytes } = await import('../../src/crypto/random.js')
+    const originalSubarray = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'subarray')
+    let bytes: Uint8Array
+    try {
+      Object.defineProperty(Uint8Array.prototype, 'subarray', {
+        value: () => { throw new Error('unexpected subarray call') },
+        configurable: true,
+      })
+      bytes = randomBytes(65536 * 2 + 10)
+    } finally {
+      if (originalSubarray) Object.defineProperty(Uint8Array.prototype, 'subarray', originalSubarray)
+      else Reflect.deleteProperty(Uint8Array.prototype, 'subarray')
+    }
+    expect(fill.mock.calls.map(([view]) => view.length)).toEqual([65536, 65536, 10])
+    expect(bytes).toEqual(new Uint8Array(65536 * 2 + 10).fill(0x42))
+  })
+
   it('importing without Web Crypto does not throw; it falls back to the call-time lookup', async () => {
     vi.resetModules()
     Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true })

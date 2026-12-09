@@ -39,21 +39,12 @@ describe('strictJson differential fuzz', () => {
     fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 8, unit: fc.constantFrom(...'ab'.split('')) }),
-        fc.constantFrom('"', '\\u0041', 'a', 'A'),
-        (key, variant) => {
-          // Build "key": 1, "key-with-escape": 2 style duplicates
+        fc.boolean(),
+        (key, escaped) => {
           const a = JSON.stringify(key)
-          const b = variant === '"' ? `"${key}"` : JSON.stringify(key).replace('a', '\\u0061')
+          const b = escaped ? `"\\u00${key.charCodeAt(0).toString(16)}${key.slice(1)}"` : a
           const text = `{${a}:1,${b}:2}`
-          try {
-            strictJson(text)
-            // If both spellings decode to the same key, must have thrown
-            if (a === b || JSON.parse(a) === JSON.parse(b)) {
-              throw new Error('expected duplicate-key rejection')
-            }
-          } catch (err) {
-            expect(err).toBeInstanceOf(Error)
-          }
+          expect(() => strictJson(text)).toThrow()
         },
       ),
       fcParams({ numRuns: 200 }),

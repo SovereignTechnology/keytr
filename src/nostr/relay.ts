@@ -22,6 +22,24 @@ export interface RelayOptions {
  */
 export const MAX_EVENTS_PER_RELAY = 200
 export const MAX_EVENT_CONTENT_LENGTH = 256 * 1024
+// Shared relay bounds; individual record parsers can impose stricter limits.
+export const MAX_EVENT_TAGS = 256
+/** UTF-16 code units plus one unit per tag element, including empty strings. */
+export const MAX_EVENT_TAG_UNITS = 256 * 1024
+
+function hasBoundedTags(tags: unknown): boolean {
+  if (!Array.isArray(tags) || tags.length > MAX_EVENT_TAGS) return false
+  let remaining = MAX_EVENT_TAG_UNITS
+  for (const tag of tags) {
+    if (!Array.isArray(tag) || tag.length === 0 || tag.length > remaining) return false
+    for (const value of tag) {
+      if (typeof value !== 'string') return false
+      remaining -= value.length + 1
+      if (remaining < 0) return false
+    }
+  }
+  return true
+}
 
 /** Events dated further ahead than this are tried last (relays reject ~15 min ahead). */
 const FUTURE_SKEW_SECONDS = 15 * 60
@@ -95,9 +113,8 @@ export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array
  * Relay runs verifyEvent() and matchFilters() on every event before
  * `onevent` sees it (abstract-relay.js), so each event returned is validly
  * signed and matches `filters`. keytr relies on that and only bounds how much
- * it keeps: MAX_EVENTS_PER_RELAY events per relay, and events whose content
- * is longer than MAX_EVENT_CONTENT_LENGTH are dropped before anything parses
- * them.
+ * it keeps: at most MAX_EVENTS_PER_RELAY events per relay, dropping events
+ * with malformed tags or content or tags that exceed the limits above.
  */
 async function fetchEvents(filters: Filter[], relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
   const timeout = options?.timeout ?? 5000
@@ -125,6 +142,7 @@ async function fetchEvents(filters: Filter[], relayUrls: string[], options?: Rel
               onevent(evt) {
                 if (done) return
                 if (typeof evt.content !== 'string' || evt.content.length > MAX_EVENT_CONTENT_LENGTH) return
+                if (!hasBoundedTags(evt.tags)) return
                 collected.push(evt)
                 if (collected.length >= MAX_EVENTS_PER_RELAY) finish()
               },

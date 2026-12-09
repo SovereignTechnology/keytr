@@ -24,13 +24,17 @@ const _getRandomValues: ((array: Uint8Array) => Uint8Array) | undefined =
 
 /** Web Crypto refuses requests above 65536 bytes per call. */
 const QUOTA = 65536
+// Construct views directly over the same buffer using captured constructors.
+const ByteArray = Uint8Array
+const ByteBuffer = ArrayBuffer
 
 /** `n` bytes from the CSPRNG captured at import time. */
 export function randomBytes(n: number): Uint8Array<ArrayBuffer> {
   if (!_getRandomValues) return callTimeRandomBytes(n) as Uint8Array<ArrayBuffer>
-  const out = new Uint8Array(n)
+  const buffer = new ByteBuffer(n)
+  const out = new ByteArray(buffer)
   for (let offset = 0; offset < n; offset += QUOTA) {
-    _getRandomValues(out.subarray(offset, Math.min(n, offset + QUOTA)))
+    _getRandomValues(new ByteArray(buffer, offset, Math.min(QUOTA, n - offset)))
   }
   return out
 }
