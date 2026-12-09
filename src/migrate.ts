@@ -11,7 +11,7 @@ import { signalUnknownCredential } from './webauthn/signal.js'
 import { encryptNsec } from './crypto/encrypt.js'
 import { buildKeytrEvent, buildKeytrDeletionEvent } from './nostr/event.js'
 import { fetchKeytrEventsByDTag, publishKeytrEvent } from './nostr/relay.js'
-import { openFirstCandidate } from './candidates.js'
+import { openFirstCandidate, assertAuthorHint } from './candidates.js'
 import { nsecToNpub } from './nostr/keys.js'
 import { safeZero } from './crypto/builtins.js'
 
@@ -37,6 +37,12 @@ export interface MigrateOptions {
   mediation?: DiscoverOptions['mediation']
   /** Relay operation options (timeout) */
   relayOptions?: RelayOptions
+  /**
+   * Hex pubkey of the account, when the app already knows it. The old event is
+   * then fetched from this author only, so other authors' events under the
+   * same d-tag (including a flood of them) are never fetched.
+   */
+  author?: string
   /** kind:5 deletion reason (content). */
   deletionReason?: string
   /** Signal the old KiH credential as unknown after migrating. Defaults to true. */
@@ -84,6 +90,7 @@ const DEFAULT_DELETION_REASON = 'Migrated keytr credential from KiH (v3) to PRF 
  * PrfNotSupportedError (before any deletion) if the authenticator lacks PRF.
  */
 export async function migrateFromKih(options: MigrateOptions): Promise<MigrateResult> {
+  assertAuthorHint(options.author) // before the passkey prompt
   const rpId = options.rpId ?? DEFAULT_RP_ID
   const relayOptions = options.relayOptions
 
@@ -109,7 +116,7 @@ export async function migrateFromKih(options: MigrateOptions): Promise<MigrateRe
   //    not trusted on its own: it is tried first, then the next, and so on.
   let opened: ReturnType<typeof openFirstCandidate<Event>>
   try {
-    const candidates = await fetchKeytrEventsByDTag(oldDTag, options.relays, relayOptions)
+    const candidates = await fetchKeytrEventsByDTag(oldDTag, options.relays, relayOptions, options.author)
     if (candidates.length === 0) {
       throw new KeytrError(`No keytr event found for credential ${oldDTag}`)
     }

@@ -114,7 +114,7 @@ import { buildKeytrEvent as _buildEvent } from './nostr/event.js'
 import { parseKeytrEvent as _parseEvent } from './nostr/event.js'
 import { generateNsec as _generateNsec, nsecToNpub as _nsecToNpub, nsecToHexPubkey as _nsecToHexPubkey } from './nostr/keys.js'
 import { fetchKeytrEvents as _fetchByPubkey, fetchKeytrEventsByDTag as _fetchAllByDTag } from './nostr/relay.js'
-import { eventAuthor, verifySignedEvent, openFirstCandidate as _openFirstCandidate } from './candidates.js'
+import { eventAuthor, verifySignedEvent, openFirstCandidate as _openFirstCandidate, assertAuthorHint as _assertAuthorHint } from './candidates.js'
 import { base64url } from '@scure/base'
 import { safeZero } from './crypto/builtins.js'
 
@@ -450,8 +450,19 @@ export interface DiscoverLoginResult {
  */
 export async function discover(
   relays: string[],
-  options?: DiscoverOptions & { relayOptions?: RelayOptions; strategy?: KeyStrategy }
+  options?: DiscoverOptions & {
+    relayOptions?: RelayOptions
+    strategy?: KeyStrategy
+    /**
+     * Hex pubkey of the account, when the app already knows it. Legacy KiH
+     * lookups then query only this author's events under the credential's
+     * d-tag, so other authors' events (including a flood of them) are never
+     * fetched. Ignored for PRF credentials, which carry their pubkey.
+     */
+    author?: string
+  }
 ): Promise<DiscoverLoginResult> {
+  _assertAuthorHint(options?.author) // before the passkey prompt
   const strategy = options?.strategy ?? prfStrategy
   const discoverOpts: DiscoverOptions = { rpId: options?.rpId ?? DEFAULT_RP_ID }
   if (options?.timeout) discoverOpts.timeout = options.timeout
@@ -473,7 +484,7 @@ export async function discover(
         .filter(e => Array.isArray(e.tags) && e.tags.some(t => Array.isArray(t) && t[0] === 'd' && t[1] === credentialIdB64))
         .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
     } else {
-      candidates = await _fetchAllByDTag(credentialIdB64, relays, options?.relayOptions)
+      candidates = await _fetchAllByDTag(credentialIdB64, relays, options?.relayOptions, options?.author)
     }
 
     if (candidates.length === 0) {

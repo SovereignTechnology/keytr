@@ -306,7 +306,7 @@ describe('FINDING F6 — d-tag candidates are all tried, attacker events cannot 
     kihDiscovered(CRED_ID)
     const res = await discover(['wss://relay.example'])
     expect(res.pubkey).toBe(getPublicKey(nsecBytes))
-    expect(fetchByDTagMock).toHaveBeenCalledWith(D_TAG, ['wss://relay.example'], undefined)
+    expect(fetchByDTagMock).toHaveBeenCalledWith(D_TAG, ['wss://relay.example'], undefined, undefined)
   })
 
   it('KiH discover(): an attacker copy of the victim blob (decrypts, wrong author) is skipped too', async () => {
@@ -328,6 +328,24 @@ describe('FINDING F6 — d-tag candidates are all tried, attacker events cannot 
     expect(err).toBeInstanceOf(KeytrError)
     expect(err.message).toMatch(/None of 2 events/)
     expect((err.cause as AggregateError).errors).toHaveLength(2)
+  })
+
+  it('KiH discover({ author }) passes the author hint to the d-tag fetch', async () => {
+    const victim = signed(nsecBytes, { v: '3' })
+    fetchByDTagMock.mockResolvedValue([victim])
+    kihDiscovered(CRED_ID)
+    const author = getPublicKey(nsecBytes)
+    const res = await discover(['wss://relay.example'], { author })
+    expect(res.pubkey).toBe(author)
+    expect(fetchByDTagMock).toHaveBeenCalledWith(D_TAG, ['wss://relay.example'], undefined, author)
+  })
+
+  it('discover({ author }) rejects a malformed author before any passkey prompt', async () => {
+    for (const author of ['npub1xyz', 'AB'.repeat(32), 'ab'.repeat(31), 42 as unknown as string]) {
+      await expect(discover(['wss://relay.example'], { author })).rejects.toThrow(/64-character lowercase hex/)
+    }
+    expect(discoverPasskeyMock).not.toHaveBeenCalled()
+    expect(fetchByDTagMock).not.toHaveBeenCalled()
   })
 
   it('N1: PRF discover() tries the newest matching event first', async () => {

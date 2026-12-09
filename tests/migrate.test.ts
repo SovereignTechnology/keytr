@@ -228,4 +228,34 @@ describe('migrateFromKih', () => {
     })).rejects.toThrow(/does not match event author/)
     expect(publish).not.toHaveBeenCalled()
   })
+
+  it('with an author hint, the d-tag query asks only for that author', async () => {
+    const { generateNsec, nsecToHexPubkey } = await import('../src/index.js')
+    const nsec = generateNsec()
+    const pubkey = nsecToHexPubkey(nsec)
+    const kihKey = randomBytes(32)
+    const credentialId = randomBytes(16)
+    const oldEvent = await makeOldKihEvent(nsec, kihKey, credentialId)
+
+    setNavigatorForMigration(kihKey, credentialId, randomBytes(32))
+    const publish = vi.fn().mockResolvedValue(undefined)
+    const { subscribe } = mockRelayReturning(oldEvent, publish)
+
+    const { migrateFromKih } = await import('../src/migrate.js')
+    const result = await migrateFromKih({
+      relays: ['wss://r.example'], userName: 'a', userDisplayName: 'A', signalOldCredential: false, author: pubkey,
+    })
+    expect(result.pubkey).toBe(pubkey)
+    const dTagQuery = subscribe.mock.calls.map(c => c[0][0]).find(f => f['#d'])
+    expect(dTagQuery.authors).toEqual([pubkey])
+  })
+
+  it('rejects a malformed author hint before the passkey prompt', async () => {
+    const { get } = setNavigatorForMigration(randomBytes(32), randomBytes(16), randomBytes(32))
+    const { migrateFromKih } = await import('../src/migrate.js')
+    await expect(migrateFromKih({
+      relays: ['wss://r.example'], userName: 'a', userDisplayName: 'A', author: 'npub1notahexkey',
+    })).rejects.toThrow(/64-character lowercase hex/)
+    expect(get).not.toHaveBeenCalled()
+  })
 })

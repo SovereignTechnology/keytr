@@ -15,17 +15,23 @@ const attacker = generateSecretKey()
 const attackerPub = getPublicKey(attacker)
 
 // Faithful relay emulation: only emit events that pass matchFilters,
-// exactly like nostr-tools' Relay does before keytr sees them.
+// exactly like nostr-tools' Relay does before keytr sees them, newest first
+// and at most `limit` of them, as NIP-01 relays answer a REQ. Its
+// `subscriptions` counter shows how many REQs (pages) keytr sent.
 vi.mock('nostr-tools/relay', () => {
   class MockRelay {
     url: string
     constructor(url: string) { this.url = url }
     static async connect(url: string) { return new MockRelay(url) }
     subscribe(filters: any[], handlers: any) {
+      ;(MockRelay as any).subscriptions = ((MockRelay as any).subscriptions ?? 0) + 1
       const sub = { close: () => undefined }
-      const events = (MockRelay as any).flood as any[]
+      const events = ((MockRelay as any).flood as any[])
+        .filter(e => matchFilters(filters, e))
+        .sort((a, b) => b.created_at - a.created_at)
+      const limit = Math.min(...filters.map(f => f.limit ?? Infinity))
       setImmediate(() => {
-        for (const e of events) if (matchFilters(filters, e)) handlers.onevent(e)
+        for (const e of events.slice(0, limit)) handlers.onevent(e)
         handlers.oneose?.()
       })
       return sub
@@ -37,8 +43,9 @@ vi.mock('nostr-tools/relay', () => {
 
 import {
   fetchKeytrEvents, fetchKeytrEventByDTag, fetchKeytrEventsByDTag,
-  MAX_EVENTS_PER_RELAY, MAX_EVENT_CONTENT_LENGTH,
+  MAX_EVENTS_PER_RELAY, MAX_DTAG_CANDIDATES_PER_RELAY,
 } from '../../src/nostr/relay.js'
+import { MAX_KEYTR_CONTENT_LENGTH } from '../../src/nostr/event.js'
 
 function makeFlood(n: number) {
   const events = []
@@ -63,7 +70,7 @@ describe('relay flood handling (mocked relay, faithful filtering)', () => {
   it('the cap is per relay: a flooding relay does not crowd out another relay (F5)', async () => {
     const { Relay } = await import('nostr-tools/relay') as any
     const flood = makeFlood(MAX_EVENTS_PER_RELAY + 50)
-    const honest = flood.at(-1)!
+    const honest = flood.pop()! // only the honest relay has it
     Relay.flood = flood
     const origSubscribe = Relay.prototype.subscribe
     Relay.prototype.subscribe = function (filters: any[], handlers: any) {
@@ -82,13 +89,13 @@ describe('relay flood handling (mocked relay, faithful filtering)', () => {
     }
   }, 30000)
 
-  it('drops events whose content exceeds MAX_EVENT_CONTENT_LENGTH before keeping them (F5)', async () => {
+  it('drops kind:31777 events whose content parseKeytrEvent() could never accept, before keeping them (F5)', async () => {
     const big = finalizeEvent(
-      { kind: 31777, created_at: 1750000000, tags: [['d', 'big'], ['rp', 'keytr.org'], ['v', '1']], content: 'A'.repeat(MAX_EVENT_CONTENT_LENGTH + 1) },
+      { kind: 31777, created_at: 1750000000, tags: [['d', 'big'], ['rp', 'keytr.org'], ['v', '1']], content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH + 1) },
       attacker,
     )
     const edge = finalizeEvent(
-      { kind: 31777, created_at: 1750000001, tags: [['d', 'edge'], ['rp', 'keytr.org'], ['v', '1']], content: 'A'.repeat(MAX_EVENT_CONTENT_LENGTH) },
+      { kind: 31777, created_at: 1750000001, tags: [['d', 'edge'], ['rp', 'keytr.org'], ['v', '1']], content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH) },
       attacker,
     )
     const { Relay } = await import('nostr-tools/relay') as any
@@ -145,5 +152,82 @@ describe('relay flood handling (mocked relay, faithful filtering)', () => {
     Relay.flood = [victim, attackerEvent]
     const all = await fetchKeytrEventsByDTag('SAME2', ['wss://mock.example'])
     expect(all.map(e => e.id)).toEqual([attackerEvent.id, victim.id])
+  })
+
+  // Unsigned stand-ins: the mock relay, like keytr's fetch, does not verify
+  // signatures (nostr-tools does that before onevent), and signing thousands
+  // of events would only slow the suite down.
+  function dTagFlood(dTag: string, n: number, newestAt: number, pubkey = attackerPub) {
+    return Array.from({ length: n }, (_, i) => ({
+      id: `${dTag}-${String(i).padStart(8, '0')}`.padStart(64, '0'), pubkey, sig: '0'.repeat(128),
+      kind: 31777, created_at: newestAt - i, tags: [['d', dTag], ['rp', 'keytr.org'], ['v', '3']], content: 'YXR0YWNrZXI=',
+    }))
+  }
+
+  it('pages past a flood of newer events under the victim d-tag, so the genuine event is still returned (F6)', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const victim = finalizeEvent(
+      { kind: 31777, created_at: now - 86_400, tags: [['d', 'FLOOD'], ['rp', 'keytr.org'], ['v', '3']], content: 'dmVjdGlt' },
+      generateSecretKey(),
+    )
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = [victim, ...dTagFlood('FLOOD', 3 * MAX_EVENTS_PER_RELAY + 17, now)]
+    Relay.subscriptions = 0
+    const all = await fetchKeytrEventsByDTag('FLOOD', ['wss://mock.example'])
+    expect(all).toHaveLength(3 * MAX_EVENTS_PER_RELAY + 18)
+    expect(all.at(-1)!.id).toBe(victim.id) // oldest, so last
+    expect(Relay.subscriptions).toBeGreaterThan(1)
+  })
+
+  it('pages at most MAX_DTAG_CANDIDATES_PER_RELAY events from one relay (F5/F6)', async () => {
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = dTagFlood('CAP', MAX_DTAG_CANDIDATES_PER_RELAY + 500, Math.floor(Date.now() / 1000))
+    const all = await fetchKeytrEventsByDTag('CAP', ['wss://mock.example'])
+    expect(MAX_DTAG_CANDIDATES_PER_RELAY).toBe(2000)
+    expect(all).toHaveLength(MAX_DTAG_CANDIDATES_PER_RELAY)
+  })
+
+  it('a normal lookup (few events) costs one REQ, no extra page', async () => {
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = dTagFlood('FEW', 3, Math.floor(Date.now() / 1000))
+    Relay.subscriptions = 0
+    expect(await fetchKeytrEventsByDTag('FEW', ['wss://mock.example'])).toHaveLength(3)
+    expect(Relay.subscriptions).toBe(1)
+  })
+
+  it('a relay that ignores `until` (same page every time) stops paging instead of looping', async () => {
+    const { Relay } = await import('nostr-tools/relay') as any
+    const flood = dTagFlood('STUCK', MAX_EVENTS_PER_RELAY, Math.floor(Date.now() / 1000))
+    Relay.flood = flood
+    const orig = Relay.prototype.subscribe
+    Relay.subscriptions = 0
+    Relay.prototype.subscribe = function (_filters: any[], handlers: any) {
+      Relay.subscriptions++
+      setImmediate(() => { for (const e of flood) handlers.onevent(e); handlers.oneose() })
+      return { close: () => undefined }
+    }
+    try {
+      expect(await fetchKeytrEventsByDTag('STUCK', ['wss://mock.example'])).toHaveLength(MAX_EVENTS_PER_RELAY)
+      expect(Relay.subscriptions).toBe(2)
+    } finally {
+      Relay.prototype.subscribe = orig
+    }
+  })
+
+  it('with an author hint, other authors\' flood events are never fetched (F6)', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const victimKey = generateSecretKey()
+    const victim = finalizeEvent(
+      { kind: 31777, created_at: now - 86_400, tags: [['d', 'HINT'], ['rp', 'keytr.org'], ['v', '3']], content: 'dmVjdGlt' },
+      victimKey,
+    )
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = [victim, ...dTagFlood('HINT', 3 * MAX_EVENTS_PER_RELAY, now)]
+    const all = await fetchKeytrEventsByDTag('HINT', ['wss://mock.example'], undefined, getPublicKey(victimKey))
+    expect(all.map(e => e.id)).toEqual([victim.id])
+  })
+
+  it('rejects a malformed author hint', async () => {
+    await expect(fetchKeytrEventsByDTag('X', ['wss://mock.example'], undefined, 'NPUB')).rejects.toThrow(/64-character lowercase hex/)
   })
 })

@@ -6,6 +6,9 @@ import { KEYTR_EVENT_KIND } from '../types.js'
 import { NPK_EVENT_KIND } from './npk.js'
 import { PAYLOAD_EVENT_KIND } from './payload.js'
 import { RelayError } from '../errors.js'
+import { assertAuthorHint } from '../candidates.js'
+import { MAX_KEYTR_CONTENT_LENGTH, MAX_KEYTR_EVENT_TAGS } from './event.js'
+import { NPK_MAX_RECORD_BYTES } from '../crypto/npk.js'
 
 /** Options for relay operations */
 export interface RelayOptions {
@@ -22,14 +25,45 @@ export interface RelayOptions {
  */
 export const MAX_EVENTS_PER_RELAY = 200
 export const MAX_EVENT_CONTENT_LENGTH = 256 * 1024
-// Shared relay bounds; individual record parsers can impose stricter limits.
+// Generic relay bounds; each query below applies the tighter limits of its kind.
 export const MAX_EVENT_TAGS = 256
 /** UTF-16 code units plus one unit per tag element, including empty strings. */
 export const MAX_EVENT_TAG_UNITS = 256 * 1024
 
-function hasBoundedTags(tags: unknown): boolean {
-  if (!Array.isArray(tags) || tags.length > MAX_EVENT_TAGS) return false
-  let remaining = MAX_EVENT_TAG_UNITS
+/**
+ * Most d-tag candidates kept from one relay, over all pages. A d-tag query has
+ * no author, so anyone can publish newer events under a victim's d-tag; the
+ * fetch pages backwards (`until`) past such a flood, up to this many events.
+ */
+export const MAX_DTAG_CANDIDATES_PER_RELAY = 2000
+/** A page this short means the relay has nothing older: stop paging. */
+const MIN_FULL_PAGE = 20
+
+/** Per-query bounds on what one event may carry before it is kept. */
+interface EventLimits {
+  content: number
+  tags: number
+  tagUnits: number
+}
+
+const GENERIC_LIMITS: EventLimits = { content: MAX_EVENT_CONTENT_LENGTH, tags: MAX_EVENT_TAGS, tagUnits: MAX_EVENT_TAG_UNITS }
+
+/**
+ * kind:31777. parseKeytrEvent() rejects more than 4096 characters of content
+ * or 64 tags, so keeping a larger event only wastes memory. keytr writes at
+ * most 7 short tags (a 1023-byte credential ID is 1364 characters), so 16K
+ * units of tags is ample.
+ */
+export const MAX_KEYTR_TAG_UNITS = 16 * 1024
+const KEYTR_LIMITS: EventLimits = { content: MAX_KEYTR_CONTENT_LENGTH, tags: MAX_KEYTR_EVENT_TAGS, tagUnits: MAX_KEYTR_TAG_UNITS }
+
+/** kind:31778: verifyNpkEvent() rejects base64 content longer than one record. */
+export const MAX_NPK_CONTENT_LENGTH = 4 * Math.ceil(NPK_MAX_RECORD_BYTES / 3)
+const NPK_LIMITS: EventLimits = { ...GENERIC_LIMITS, content: MAX_NPK_CONTENT_LENGTH }
+
+function hasBoundedTags(tags: unknown, limits: EventLimits): boolean {
+  if (!Array.isArray(tags) || tags.length > limits.tags) return false
+  let remaining = limits.tagUnits
   for (const tag of tags) {
     if (!Array.isArray(tag) || tag.length === 0 || tag.length > remaining) return false
     for (const value of tag) {
@@ -93,17 +127,90 @@ export async function publishKeytrEvent(
 
 /** Fetch all kind:31777 events for a given pubkey from relays */
 export async function fetchKeytrEvents(pubkey: string, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
-  return fetchEvents([{ kinds: [KEYTR_EVENT_KIND], authors: [pubkey] }], relayUrls, options)
+  return fetchEvents([{ kinds: [KEYTR_EVENT_KIND], authors: [pubkey] }], relayUrls, options, KEYTR_LIMITS)
 }
 
 export function fetchPayloadEvents(pubkey: string, coordinate: string, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
-  return fetchEvents([{ kinds: [PAYLOAD_EVENT_KIND], authors: [pubkey], '#d': [coordinate] }], relayUrls, options)
+  return fetchEvents([{ kinds: [PAYLOAD_EVENT_KIND], authors: [pubkey], '#d': [coordinate] }], relayUrls, options, GENERIC_LIMITS)
 }
 
 /** Fetch a stored passkey's npk1 records (kind 31778 only). */
 export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array, relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
   const id = base64urlnopad.encode(credentialId)
-  return fetchEvents([{ kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] }], relayUrls, options)
+  return fetchEvents([{ kinds: [NPK_EVENT_KIND], authors: [pubkey], '#d': [`${id}:key`, `${id}:vault`] }], relayUrls, options, NPK_LIMITS)
+}
+
+/** One subscription: collect until EOSE, the per-relay cap or the deadline. */
+function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeout: number): Promise<Event[]> {
+  return new Promise<Event[]>((resolve) => {
+    const collected: Event[] = []
+    let done = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // eslint-disable-next-line prefer-const
+    let sub: { close: () => void } | undefined
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      sub?.close()
+      resolve(collected)
+    }
+    sub = relay.subscribe(
+      filters,
+      {
+        onevent(evt) {
+          if (done) return
+          if (typeof evt.content !== 'string' || evt.content.length > limits.content) return
+          if (!hasBoundedTags(evt.tags, limits)) return
+          collected.push(evt)
+          if (collected.length >= MAX_EVENTS_PER_RELAY) finish()
+        },
+        oneose() {
+          finish()
+        },
+      }
+    )
+    // A relay may fire oneose synchronously, before `sub` was assigned.
+    if (done) sub.close()
+    else timer = setTimeout(finish, timeout)
+  })
+}
+
+/**
+ * Page backwards through one relay: each page asks for events at or before
+ * the oldest one seen so far (`until`, inclusive, so same-second events are
+ * not skipped; duplicates are dropped). Stops at a short page, a page with
+ * nothing new, `maxEvents`, or the deadline.
+ */
+async function collectPaged(
+  relay: Relay,
+  filters: Filter[],
+  limits: EventLimits,
+  timeout: number,
+  maxEvents: number
+): Promise<Event[]> {
+  const deadline = Date.now() + timeout
+  const seen = new Set<string>()
+  const kept: Event[] = []
+  let until: number | undefined
+  while (kept.length < maxEvents) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    const pageFilters = filters.map(f => (until === undefined
+      ? { ...f, limit: MAX_EVENTS_PER_RELAY }
+      : { ...f, limit: MAX_EVENTS_PER_RELAY, until }))
+    const page = await collectPage(relay, pageFilters, limits, remaining)
+    let fresh = 0
+    for (const evt of page) {
+      if (until === undefined || evt.created_at < until) until = evt.created_at
+      if (seen.has(evt.id) || kept.length >= maxEvents) continue
+      seen.add(evt.id)
+      kept.push(evt)
+      fresh++
+    }
+    if (fresh === 0 || page.length < MIN_FULL_PAGE) break
+  }
+  return kept
 }
 
 /**
@@ -113,48 +220,26 @@ export async function fetchStoredEvents(pubkey: string, credentialId: Uint8Array
  * Relay runs verifyEvent() and matchFilters() on every event before
  * `onevent` sees it (abstract-relay.js), so each event returned is validly
  * signed and matches `filters`. keytr relies on that and only bounds how much
- * it keeps: at most MAX_EVENTS_PER_RELAY events per relay, dropping events
- * with malformed tags or content or tags that exceed the limits above.
+ * it keeps: events with malformed tags, or content or tags beyond `limits`,
+ * are dropped; at most MAX_EVENTS_PER_RELAY events are kept per relay, or
+ * with `pagedMax`, up to that many over several pages.
  */
-async function fetchEvents(filters: Filter[], relayUrls: string[], options?: RelayOptions): Promise<Event[]> {
+async function fetchEvents(
+  filters: Filter[],
+  relayUrls: string[],
+  options: RelayOptions | undefined,
+  limits: EventLimits,
+  pagedMax?: number
+): Promise<Event[]> {
   const timeout = options?.timeout ?? 5000
 
   const results = await Promise.allSettled(
     relayUrls.map(async (url) => {
       const relay = await connectWithTimeout(url, timeout)
       try {
-        return await new Promise<Event[]>((resolve) => {
-          const collected: Event[] = []
-          let done = false
-          let timer: ReturnType<typeof setTimeout> | undefined
-          // eslint-disable-next-line prefer-const
-          let sub: { close: () => void } | undefined
-          const finish = () => {
-            if (done) return
-            done = true
-            clearTimeout(timer)
-            sub?.close()
-            resolve(collected)
-          }
-          sub = relay.subscribe(
-            filters,
-            {
-              onevent(evt) {
-                if (done) return
-                if (typeof evt.content !== 'string' || evt.content.length > MAX_EVENT_CONTENT_LENGTH) return
-                if (!hasBoundedTags(evt.tags)) return
-                collected.push(evt)
-                if (collected.length >= MAX_EVENTS_PER_RELAY) finish()
-              },
-              oneose() {
-                finish()
-              },
-            }
-          )
-          // A relay may fire oneose synchronously, before `sub` was assigned.
-          if (done) sub.close()
-          else timer = setTimeout(finish, timeout)
-        })
+        return pagedMax === undefined
+          ? await collectPage(relay, filters, limits, timeout)
+          : await collectPaged(relay, filters, limits, timeout, pagedMax)
       } finally {
         relay.close()
       }
@@ -188,20 +273,29 @@ function newestFirst(events: Event[]): Event[] {
 
 /**
  * Fetch every kind:31777 event whose #d tag is `dTag` (a base64url credential
- * ID), from any author, newest first.
+ * ID), newest first: from any author, or only from `author` (64-char hex
+ * pubkey) when the caller knows it.
  *
- * A d-tag query has no author constraint, so anyone can publish a validly
- * signed event with a victim's d-tag and date it to sort first. Callers must
- * therefore try each candidate in turn (decrypt it, then check the decrypted
- * key owns the event) rather than trust the first one. Events dated more than
- * 15 minutes in the future are put last; a hostile relay may serve them.
+ * Without an author a d-tag query has no author constraint, so anyone can
+ * publish a validly signed event with a victim's d-tag and date it to sort
+ * first. Callers must therefore try each candidate in turn (decrypt it, then
+ * check the decrypted key owns the event) rather than trust the first one.
+ * Each relay is paged backwards, up to MAX_DTAG_CANDIDATES_PER_RELAY events,
+ * so a flood of newer events cannot push the genuine one out of reach.
+ * Events dated more than 15 minutes in the future are put last; a hostile
+ * relay may serve them.
  */
 export async function fetchKeytrEventsByDTag(
   dTag: string,
   relayUrls: string[],
-  options?: RelayOptions
+  options?: RelayOptions,
+  author?: string
 ): Promise<Event[]> {
-  return newestFirst(await fetchEvents([{ kinds: [KEYTR_EVENT_KIND], '#d': [dTag] }], relayUrls, options))
+  assertAuthorHint(author)
+  const filter: Filter = author === undefined
+    ? { kinds: [KEYTR_EVENT_KIND], '#d': [dTag] }
+    : { kinds: [KEYTR_EVENT_KIND], authors: [author], '#d': [dTag] }
+  return newestFirst(await fetchEvents([filter], relayUrls, options, KEYTR_LIMITS, MAX_DTAG_CANDIDATES_PER_RELAY))
 }
 
 /**

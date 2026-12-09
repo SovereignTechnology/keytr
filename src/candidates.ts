@@ -30,6 +30,13 @@ export function eventAuthor(event: CandidateEvent): string {
   return event.pubkey
 }
 
+/** Throw unless `author` is absent or a 64-character lowercase hex pubkey. */
+export function assertAuthorHint(author: unknown): asserts author is string | undefined {
+  if (author !== undefined && (typeof author !== 'string' || !HEX64.test(author))) {
+    throw new KeytrError('author must be a 64-character lowercase hex public key')
+  }
+}
+
 /**
  * Verify the NIP-01 id and signature of an event, or throw KeytrError.
  *
