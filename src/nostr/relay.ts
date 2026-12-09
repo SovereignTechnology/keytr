@@ -172,12 +172,22 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits | null
     let done = false
     let timer: ReturnType<typeof setTimeout> | undefined
     // eslint-disable-next-line prefer-const
-    let sub: { close: () => void } | undefined
+    let sub: { close: () => void; eoseTimeoutHandle?: ReturnType<typeof setTimeout> } | undefined
+    /**
+     * Close the subscription and clear nostr-tools' EOSE timer, which its
+     * close() leaves running (it would keep a Node process alive for up to
+     * `timeout` after a page that finished early).
+     */
+    const closeSub = () => {
+      if (!sub) return
+      clearTimeout(sub.eoseTimeoutHandle)
+      sub.close()
+    }
     const finish = () => {
       if (done) return
       done = true
       clearTimeout(timer)
-      sub?.close()
+      closeSub()
       resolve({ kept: collected, received })
     }
     sub = relay.subscribe(
@@ -195,13 +205,12 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits | null
           finish()
         },
         // nostr-tools otherwise fakes EOSE after 4.4 s, cutting a slow relay
-        // off before `timeout`. Its timer is not cleared by close(); it fires
-        // at most `timeout` later into an already finished page (a no-op).
+        // off before `timeout`. closeSub() clears that timer.
         eoseTimeout: timeout,
       }
-    )
+    ) as unknown as typeof sub
     // A relay may fire oneose synchronously, before `sub` was assigned.
-    if (done) sub.close()
+    if (done) closeSub()
     else timer = setTimeout(finish, timeout)
   })
 }

@@ -196,6 +196,27 @@ describe('fetchKeytrEvents', () => {
     expect(subscribe.mock.calls[0][1]).toMatchObject({ eoseTimeout: 12_000 })
   })
 
+  it('clears the nostr-tools EOSE timer when a page finishes early at the per-relay cap', async () => {
+    const libraryEose = vi.fn()
+    let handle: ReturnType<typeof setTimeout> | undefined
+    mockRelay.connect.mockResolvedValue({
+      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void }) => {
+        // Like nostr-tools: the timer is armed at subscribe time and close() leaves it running.
+        handle = setTimeout(libraryEose, 50)
+        const sub = { close: vi.fn(), eoseTimeoutHandle: handle }
+        queueMicrotask(() => {
+          for (let i = 0; i < 200; i++) callbacks.onevent(fakeEvent({ id: `e${i}` }))
+        })
+        return sub
+      },
+      close: vi.fn(),
+    })
+    const got = await fetchKeytrEvents('deadbeef'.repeat(8), ['wss://relay.example'], { timeout: 10_000 })
+    expect(got).toHaveLength(200)
+    await new Promise(r => setTimeout(r, 100))
+    expect(libraryEose).not.toHaveBeenCalled()
+  })
+
   it('deduplicates events across relays', async () => {
     const event = fakeEvent()
     const subClose = vi.fn()
