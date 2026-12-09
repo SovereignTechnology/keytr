@@ -1,4 +1,9 @@
-import { bytesToHex, randomBytes } from '@noble/hashes/utils.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { randomBytes } from './random.js'
+import { KeytrError } from '../errors.js'
+
+/** Deepest array/object nesting strictJson accepts. Deeper input is refused, not walked. */
+export const MAX_JSON_DEPTH = 2000
 
 const NUMBER = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/
 
@@ -46,10 +51,21 @@ function exact(text: string): boolean {
 
 /**
  * Parse JSON, rejecting duplicate member names (after unescaping), unpaired
- * surrogates and a non-digit top-level `updated_at`. Numbers that a JavaScript
- * number cannot hold exactly come back as RawNumber.
+ * surrogates, nesting deeper than MAX_JSON_DEPTH and a non-digit top-level
+ * `updated_at`. Numbers that a JavaScript number cannot hold exactly come
+ * back as RawNumber. A stack overflow (RangeError) anywhere in parsing is
+ * reported as KeytrError.
  */
 export function strictJson(text: string): unknown {
+  try {
+    return strictJsonUnguarded(text)
+  } catch (err) {
+    if (err instanceof RangeError) throw new KeytrError('JSON too deeply nested or too large to parse')
+    throw err
+  }
+}
+
+function strictJsonUnguarded(text: string): unknown {
   // JSON.parse validates the grammar; the walk retains the source tokens it normally discards.
   const result: unknown = JSON.parse(text)
   const tokens = text.match(
@@ -68,8 +84,10 @@ export function strictJson(text: string): unknown {
     return value
   }
   /** Walk one value; return a RawNumber to put in its place, else undefined. */
-  const walk = (value: any, root = false): RawNumber | undefined => {
+  const walk = (value: any, root = false, depth = 0): RawNumber | undefined => {
     const token = tokens[at++]
+    if ((token === '{' || token === '[') && depth >= MAX_JSON_DEPTH)
+      throw new KeytrError(`JSON nested deeper than ${MAX_JSON_DEPTH} levels`)
     if (token === '{') {
       const names = new Set<string>()
       while (tokens[at] !== '}') {
@@ -80,7 +98,7 @@ export function strictJson(text: string): unknown {
         if (root && name === 'updated_at' && !/^(?:0|[1-9]\d*)$/.test(tokens[at]))
           throw new Error('Invalid updated_at')
         // JSON.parse made every member an own property, "__proto__" included.
-        const raw = walk(Object.getOwnPropertyDescriptor(value, name)!.value)
+        const raw = walk(Object.getOwnPropertyDescriptor(value, name)!.value, false, depth + 1)
         if (raw) Object.defineProperty(value, name, { value: raw, writable: true, enumerable: true, configurable: true })
         if (tokens[at] !== ',') break
         at++
@@ -89,7 +107,7 @@ export function strictJson(text: string): unknown {
     } else if (token === '[') {
       let index = 0
       while (tokens[at] !== ']') {
-        const raw = walk(value[index])
+        const raw = walk(value[index], false, depth + 1)
         if (raw) value[index] = raw
         index++
         if (tokens[at] !== ',') break

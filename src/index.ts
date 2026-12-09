@@ -113,7 +113,8 @@ import { decryptNsec as _decryptNsec } from './crypto/decrypt.js'
 import { buildKeytrEvent as _buildEvent } from './nostr/event.js'
 import { parseKeytrEvent as _parseEvent } from './nostr/event.js'
 import { generateNsec as _generateNsec, nsecToNpub as _nsecToNpub, nsecToHexPubkey as _nsecToHexPubkey } from './nostr/keys.js'
-import { fetchKeytrEvents as _fetchByPubkey, fetchKeytrEventByDTag as _fetchByDTag } from './nostr/relay.js'
+import { fetchKeytrEvents as _fetchByPubkey, fetchKeytrEventsByDTag as _fetchAllByDTag } from './nostr/relay.js'
+import { eventAuthor, verifySignedEvent, openFirstCandidate as _openFirstCandidate, assertAuthorHint as _assertAuthorHint } from './candidates.js'
 import { base64url } from '@scure/base'
 import { safeZero } from './crypto/builtins.js'
 
@@ -237,32 +238,68 @@ export async function addBackupGateway(
 /**
  * Full login flow: try each event's passkey until one succeeds.
  *
- * Pass all kind:31777 events for this user. Each event is dispatched by its
- * `v` tag: v=1 authenticates with PRF, v=3 with the legacy KiH path. The first
- * passkey the authenticator recognises wins. Pass an explicit `strategy` to
- * override dispatch with a custom strategy.
+ * Pass all kind:31777 events for this user, as signed Nostr events (for
+ * example straight from fetchKeytrEvents()). For each event, in order:
+ *
+ *   1. events that are not kind 31777 are skipped;
+ *   2. the NIP-01 id and signature are verified (fresh copy of the NIP-01
+ *      fields, see verifySignedEvent) — an unsigned, forged or altered event
+ *      is skipped before any WebAuthn ceremony;
+ *   3. the event must carry an author `pubkey` and parse strictly (one `d`,
+ *      `rp` and `v` tag; `v` is required);
+ *   4. it is dispatched by its `v` tag: v=1 authenticates with PRF, v=3 with
+ *      the legacy KiH path (or the custom `strategy`, if given);
+ *   5. its blob is decrypted, and the decrypted key must be the event's author.
+ *
+ * Any failure at any step — a cancelled ceremony, a blob that does not parse
+ * or decrypt, an author mismatch — skips to the next event, so one poisoned
+ * event cannot stop a later genuine one. Each event that gets past step 3
+ * costs one biometric prompt. If no event succeeds, throws WebAuthnError
+ * whose `cause` is an AggregateError of every per-event failure.
+ *
+ * The second argument is either a custom KeyStrategy (the 0.8 signature) or
+ * an options object:
+ *   - `strategy`: as above.
+ *   - `skipEventVerification: true`: skip step 2 only, for pipelines that
+ *     have already verified each event's signature themselves. The author
+ *     check (steps 3 and 5) still applies, so `pubkey` is still required.
  */
-export async function loginWithKeytr(events: {
-  kind: number
-  content: string
-  tags: string[][]
-}[], strategy?: KeyStrategy): Promise<{ nsecBytes: Uint8Array; npub: string }> {
-  if (events.length === 0) {
+export async function loginWithKeytr(
+  events: readonly {
+    kind: number
+    content: string
+    tags: string[][]
+    id?: string
+    pubkey?: string
+    sig?: string
+    created_at?: number
+  }[],
+  strategyOrOptions?: KeyStrategy | { strategy?: KeyStrategy; skipEventVerification?: boolean }
+): Promise<{ nsecBytes: Uint8Array; npub: string }> {
+  if (!Array.isArray(events) || events.length === 0) {
     throw new WebAuthnError('No keytr events provided')
   }
 
-  let lastError: Error | undefined
+  const isStrategy = (x: unknown): x is KeyStrategy =>
+    typeof x === 'object' && x !== null && typeof (x as KeyStrategy).authenticate === 'function'
+  const strategy = isStrategy(strategyOrOptions) ? strategyOrOptions : strategyOrOptions?.strategy
+  const skipVerification = !isStrategy(strategyOrOptions) && strategyOrOptions?.skipEventVerification === true
+
+  const errors: unknown[] = []
 
   for (const event of events) {
-    if (event.kind !== 31777) continue
-    const versions = event.tags.filter(tag => tag[0] === 'v')
-    const version = versions[0]?.[1] ?? String(KEYTR_VERSION)
-    if (versions.length > 1 || (!strategy && version !== String(KEYTR_VERSION) && version !== String(KEYTR_KIH_VERSION))) {
-      lastError = new KeytrError(`Unsupported keytr event version ${version}`)
+    if (event === null || typeof event !== 'object' || event.kind !== 31777) continue
+
+    let parsed: ReturnType<typeof _parseEvent>
+    let author: string
+    try {
+      if (!skipVerification) verifySignedEvent(event)
+      author = eventAuthor(event)
+      parsed = _parseEvent(event)
+    } catch (err) {
+      errors.push(err)
       continue
     }
-    let parsed: ReturnType<typeof _parseEvent>
-    try { parsed = _parseEvent(event) } catch (err) { lastError = err as Error; continue }
 
     // Choose the authenticate function by event version (or a custom override).
     let authenticate: (opts: {
@@ -277,7 +314,7 @@ export async function loginWithKeytr(events: {
     } else if (parsed.version === KEYTR_KIH_VERSION) {
       authenticate = kihAuthenticatePasskey
     } else {
-      lastError = new KeytrError(`Unsupported keytr event version ${parsed.version}`)
+      errors.push(new KeytrError(`Unsupported keytr event version ${parsed.version}`))
       continue
     }
 
@@ -286,10 +323,11 @@ export async function loginWithKeytr(events: {
       keyMaterial = await authenticate({
         credentialId: parsed.credentialId,
         rpId: parsed.rpId,
+        // parseKeytrEvent keeps only transports WebAuthn defines.
         transports: parsed.transports as AuthenticatorTransport[],
       })
     } catch (err) {
-      lastError = err as Error
+      errors.push(err)
       continue
     }
 
@@ -301,15 +339,26 @@ export async function loginWithKeytr(events: {
         version: parsed.version,
       })
 
+      if (_nsecToHexPubkey(nsecBytes) !== author) {
+        safeZero(nsecBytes)
+        throw new KeytrError('Decrypted nsec does not match event author pubkey — possible tampering')
+      }
+
       const npub = _nsecToNpub(nsecBytes)
       return { nsecBytes, npub }
+    } catch (err) {
+      // DecryptionError, BlobParseError (from deserializeBlob) or the author
+      // check: this event is unusable, but a later one may not be.
+      errors.push(err)
     } finally {
       safeZero(keyMaterial)
     }
   }
 
+  const last = errors.at(-1)
   throw new WebAuthnError(
-    `No matching passkey found across ${events.length} event(s): ${lastError?.message ?? 'unknown error'}`
+    `No matching passkey found across ${events.length} event(s): ${last instanceof Error ? last.message : 'unknown error'}`,
+    errors.length ? { cause: new AggregateError(errors, 'Every keytr event failed') } : undefined
   )
 }
 
@@ -401,8 +450,19 @@ export interface DiscoverLoginResult {
  */
 export async function discover(
   relays: string[],
-  options?: DiscoverOptions & { relayOptions?: RelayOptions; strategy?: KeyStrategy }
+  options?: DiscoverOptions & {
+    relayOptions?: RelayOptions
+    strategy?: KeyStrategy
+    /**
+     * Hex pubkey of the account, when the app already knows it. Legacy KiH
+     * lookups then query only this author's events under the credential's
+     * d-tag, so other authors' events (including a flood of them) are never
+     * fetched. Ignored for PRF credentials, which carry their pubkey.
+     */
+    author?: string
+  }
 ): Promise<DiscoverLoginResult> {
+  _assertAuthorHint(options?.author) // before the passkey prompt
   const strategy = options?.strategy ?? prfStrategy
   const discoverOpts: DiscoverOptions = { rpId: options?.rpId ?? DEFAULT_RP_ID }
   if (options?.timeout) discoverOpts.timeout = options.timeout
@@ -412,50 +472,38 @@ export async function discover(
 
   const credentialIdB64 = base64url.encode(result.credentialId)
 
-  // PRF returns a pubkey — fetch events by author then match the credential.
-  // Legacy KiH returns no pubkey — fetch directly by d-tag.
-  let event: { kind: number; content: string; tags: string[][]; pubkey?: string } | null
-  if (result.pubkey) {
-    const events = await _fetchByPubkey(result.pubkey, relays, options?.relayOptions)
-    event = events.find(e => e.tags.some(t => t[0] === 'd' && t[1] === credentialIdB64)) ?? null
-  } else {
-    event = await _fetchByDTag(credentialIdB64, relays, options?.relayOptions)
-  }
-
-  if (!event) {
-    safeZero(result.keyMaterial)
-    throw new KeytrError(
-      `No event matches credential ${credentialIdB64}`
-    )
-  }
-
   try {
-    const parsed = _parseEvent(event)
-
-    // Only the shipped PRF (1) and legacy KiH (3) versions are recognised by
-    // the built-in strategies. A custom strategy may use its own version.
-    if (!options?.strategy && parsed.version !== KEYTR_VERSION && parsed.version !== KEYTR_KIH_VERSION) {
-      throw new KeytrError(`Unsupported keytr event version ${parsed.version}`)
+    // PRF returns a pubkey — fetch events by author then match the credential.
+    // Legacy KiH returns no pubkey — fetch every event with the d-tag, from any
+    // author. Either way, try each candidate newest first: an older genuine
+    // event must still open when a newer one is stale, forged or poisoned.
+    let candidates: { kind: number; content: string; tags: string[][]; pubkey?: string; created_at?: number }[]
+    if (result.pubkey) {
+      const events = await _fetchByPubkey(result.pubkey, relays, options?.relayOptions)
+      candidates = events
+        .filter(e => Array.isArray(e.tags) && e.tags.some(t => Array.isArray(t) && t[0] === 'd' && t[1] === credentialIdB64))
+        .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
+    } else {
+      candidates = await _fetchAllByDTag(credentialIdB64, relays, options?.relayOptions, options?.author)
     }
 
-    const nsecBytes = _decryptNsec({
-      encryptedBlob: parsed.encryptedBlob,
+    if (candidates.length === 0) {
+      throw new KeytrError(`No event matches credential ${credentialIdB64}`)
+    }
+
+    const { nsecBytes, pubkey } = _openFirstCandidate(candidates, {
       keyMaterial: result.keyMaterial,
       credentialId: result.credentialId,
-      version: parsed.version,
+      label: `credential ${credentialIdB64}`,
+      checkVersion: (parsed) => {
+        // Only the shipped PRF (1) and legacy KiH (3) versions are recognised by
+        // the built-in strategies. A custom strategy may use its own version.
+        if (!options?.strategy && parsed.version !== KEYTR_VERSION && parsed.version !== KEYTR_KIH_VERSION) {
+          throw new KeytrError(`Unsupported keytr event version ${parsed.version}`)
+        }
+      },
     })
-
-    const pubkey = _nsecToHexPubkey(nsecBytes)
     const npub = _nsecToNpub(nsecBytes)
-
-    // Verify pubkey matches event author (integrity check; also guards the
-    // d-tag path against cross-author d-tag collisions).
-    if ('pubkey' in event && event.pubkey && event.pubkey !== pubkey) {
-      safeZero(nsecBytes)
-      throw new KeytrError(
-        'Decrypted nsec does not match event author pubkey — possible tampering'
-      )
-    }
 
     return { nsecBytes, npub, pubkey }
   } finally {

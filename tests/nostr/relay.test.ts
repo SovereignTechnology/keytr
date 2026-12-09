@@ -9,7 +9,11 @@ vi.mock('nostr-tools/relay', () => ({
   },
 }))
 
-import { publishKeytrEvent, fetchKeytrEvents, fetchKeytrEventByDTag, fetchPayloadEvents, fetchStoredEvents } from '../../src/nostr/relay.js'
+import {
+  publishKeytrEvent, fetchKeytrEvents, fetchKeytrEventByDTag, fetchPayloadEvents, fetchStoredEvents,
+  MAX_EVENT_TAGS, MAX_EVENT_CONTENT_LENGTH, MAX_KEYTR_TAG_UNITS,
+} from '../../src/nostr/relay.js'
+import { MAX_KEYTR_EVENT_TAGS, MAX_KEYTR_CONTENT_LENGTH } from '../../src/nostr/event.js'
 import { Relay } from 'nostr-tools/relay'
 
 const mockRelay = Relay as unknown as { connect: ReturnType<typeof vi.fn> }
@@ -122,6 +126,95 @@ describe('fetchKeytrEvents', () => {
     expect(result).toHaveLength(1)
     expect(result[0]).toEqual(event)
     expect(close).toHaveBeenCalled()
+  })
+
+  // kind 31777 is held to what parseKeytrEvent() can accept. kinds 31778 and
+  // 31779 are author-bound and size-unfiltered, so their readers' rollback
+  // checks see an oversized newest record instead of an older copy.
+  const fetchers = {
+    31777: fetchKeytrEvents,
+    31778: (author: string, urls: string[]) => fetchStoredEvents(author, new Uint8Array([1]), urls),
+    31779: (author: string, urls: string[]) => fetchPayloadEvents(author, 'coordinate', urls),
+  } as const
+
+  function relayDelivering(events: Event[]) {
+    mockRelay.connect.mockResolvedValue({
+      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void; oneose: () => void }) => {
+        events.forEach(e => callbacks.onevent(e))
+        callbacks.oneose()
+        return { close: vi.fn() }
+      },
+      close: vi.fn(),
+    })
+  }
+
+  it('bounds collected tags for kind 31777', async () => {
+    const kind = 31777
+    const fetch = fetchers[kind]
+    const maxTags = MAX_KEYTR_EVENT_TAGS
+    const tagUnits = MAX_KEYTR_TAG_UNITS
+    const edge = fakeEvent({ kind, tags: Array.from({ length: maxTags }, () => ['x']) })
+    const full = 'é'.repeat(tagUnits - 5)
+    const payloadEdge = fakeEvent({ kind, id: 'payload-edge', tags: [['x', 'y'], [full]] })
+    const rejected: unknown[] = [
+      null, ['x'], [[]], [['x', 1]],
+      [...edge.tags, ['x']],
+      [['x', 'y'], [full + 'é']],
+      [Array<string>(tagUnits + 1).fill('')],
+    ]
+    relayDelivering([
+      ...rejected.map((tags, i) => fakeEvent({ kind, id: String(i), tags: tags as Event['tags'] })),
+      edge,
+      payloadEdge,
+    ])
+    await expect(fetch(edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge, payloadEdge])
+  })
+
+  it('bounds collected content for kind 31777', async () => {
+    const edge = fakeEvent({ id: 'edge', content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH) })
+    const over = fakeEvent({ id: 'over', content: 'A'.repeat(MAX_KEYTR_CONTENT_LENGTH + 1) })
+    relayDelivering([over, edge])
+    await expect(fetchKeytrEvents(edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge])
+  })
+
+  it.each([31778, 31779] as const)('keeps oversized or oddly tagged author-signed kind %i events for the reader\'s rollback check', async (kind) => {
+    const bigContent = fakeEvent({ kind, id: 'big-content', created_at: 1700000002, content: 'A'.repeat(MAX_EVENT_CONTENT_LENGTH + 1) })
+    const manyTags = fakeEvent({ kind, id: 'many-tags', created_at: 1700000001, tags: Array.from({ length: MAX_EVENT_TAGS + 1 }, () => ['x']) })
+    const emptyTag = fakeEvent({ kind, id: 'empty-tag', created_at: 1700000001, tags: [['d', 'x'], []] })
+    const older = fakeEvent({ kind, id: 'older', created_at: 1700000000 })
+    relayDelivering([bigContent, manyTags, emptyTag, older])
+    await expect(fetchers[kind](older.pubkey, ['wss://relay.example'])).resolves.toEqual([bigContent, manyTags, emptyTag, older])
+  })
+
+  it('passes the relay timeout to nostr-tools as eoseTimeout, so a slow relay is not cut off at 4.4 s', async () => {
+    const subscribe = vi.fn((_filters: unknown, callbacks: { oneose: () => void }) => {
+      callbacks.oneose()
+      return { close: vi.fn() }
+    })
+    mockRelay.connect.mockResolvedValue({ subscribe, close: vi.fn() })
+    await fetchKeytrEvents('deadbeef'.repeat(8), ['wss://relay.example'], { timeout: 12_000 })
+    expect(subscribe.mock.calls[0][1]).toMatchObject({ eoseTimeout: 12_000 })
+  })
+
+  it('clears the nostr-tools EOSE timer when a page finishes early at the per-relay cap', async () => {
+    const libraryEose = vi.fn()
+    let handle: ReturnType<typeof setTimeout> | undefined
+    mockRelay.connect.mockResolvedValue({
+      subscribe: (_filters: unknown, callbacks: { onevent: (event: Event) => void }) => {
+        // Like nostr-tools: the timer is armed at subscribe time and close() leaves it running.
+        handle = setTimeout(libraryEose, 50)
+        const sub = { close: vi.fn(), eoseTimeoutHandle: handle }
+        queueMicrotask(() => {
+          for (let i = 0; i < 200; i++) callbacks.onevent(fakeEvent({ id: `e${i}` }))
+        })
+        return sub
+      },
+      close: vi.fn(),
+    })
+    const got = await fetchKeytrEvents('deadbeef'.repeat(8), ['wss://relay.example'], { timeout: 10_000 })
+    expect(got).toHaveLength(200)
+    await new Promise(r => setTimeout(r, 100))
+    expect(libraryEose).not.toHaveBeenCalled()
   })
 
   it('deduplicates events across relays', async () => {

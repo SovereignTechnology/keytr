@@ -1,5 +1,5 @@
 import { gcm } from '@noble/ciphers/aes.js'
-import { randomBytes } from '@noble/hashes/utils.js'
+import { randomBytes } from './random.js'
 import { base64 } from '@scure/base'
 import { BLOB_VERSION, KEYTR_VERSION, type EncryptOptions } from '../types.js'
 import { EncryptionError } from '../errors.js'

@@ -1,6 +1,6 @@
 export class KeytrError extends Error {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = 'KeytrError'
   }
 }
@@ -55,8 +55,8 @@ export class BlobParseError extends KeytrError {
 }
 
 export class WebAuthnError extends KeytrError {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = 'WebAuthnError'
   }
 }

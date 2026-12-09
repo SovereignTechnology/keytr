@@ -91,6 +91,8 @@ const { nsecBytes, npub } = await loginWithKeytr(events)
 
 `loginWithKeytr()` dispatches each event by its `v` tag — `v=1` authenticates with PRF, `v=3` with the legacy KiH path — so it can log in existing KiH credentials too.
 
+Pass complete signed events (as `fetchKeytrEvents()` returns them): `loginWithKeytr()` verifies each event's signature and that the decrypted key is its author, and skips any event that fails, before or after the passkey prompt. See the [event verification contract](docs/integration-guide.md#event-verification-contract).
+
 ### Migration (legacy KiH → PRF)
 
 Users with an old KiH passkey (a `v=3` event) should upgrade to PRF:

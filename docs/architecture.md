@@ -60,6 +60,8 @@ Given the nsec bytes, PRF output, and credential ID:
 5. Encrypt: `AES-256-GCM(key, iv, nsec, aad)` → 48 bytes (32-byte nsec + 16-byte auth tag)
 6. Serialize into a 93-byte blob, then base64-encode
 
+The v1 (and v3) AAD binds `"keytr" || version_byte || credentialId` but not the rpId, unlike v4 payloads and npk1 records, which bind it. This is acceptable because the rpId is already bound by the authenticator: a credential ID is scoped to the RP it was created for, and its PRF output (or KiH handle) is only released to that RP, so a blob cannot be opened under another rpId. The format is deployed and is left unchanged; binding the rpId would need a new version.
+
 Source: `src/crypto/encrypt.ts`
 
 ### Decryption
@@ -309,7 +311,9 @@ Source: `src/nostr/event.ts`
 
 - `publishKeytrEvent(signedEvent, relayUrls, options?)` — publishes to all relays in parallel via `Promise.allSettled()`; only throws if ALL relays fail
 - `fetchKeytrEvents(pubkey, relayUrls, options?)` — queries all relays in parallel for kind:31777 events by author pubkey, deduplicates by event ID. Default 5-second timeout per relay.
-- `fetchKeytrEventByDTag(dTag, relayUrls, options?)` — queries by `#d` tag (base64url credential ID). Used for KiH discoverable login where the pubkey isn't known upfront. Returns the most recent matching event.
+- `fetchKeytrEventByDTag(dTag, relayUrls, options?)` — **deprecated.** Queries by `#d` tag (base64url credential ID) from any author and returns the single newest event, ranking events dated more than 15 minutes ahead last. Anyone can publish an event with the same d-tag, so the newest is not necessarily the user's. keytr's own flows use the internal `fetchKeytrEventsByDTag()`, which returns every candidate newest first so each can be tried.
+
+Every event the relay client delivers has already passed nostr-tools' `verifyEvent()` and `matchFilters()`; keytr relies on that and does not repeat it. Collection is bounded: at most 200 events per relay per query (`MAX_EVENTS_PER_RELAY`), and kind 31777 events larger than `parseKeytrEvent()` can accept (4096 characters of content, 64 tags) are dropped before anything parses them, as are those with more than 16K units of tags in total; that total is a relay-side budget, separate from the parser's per-element and tag-count limits. Author-bound kind 31778 and 31779 queries are not size- or shape-filtered: every event is one the user signed, and dropping an oversized or oddly tagged newest record at the relay layer would let the reader fall back to an older one (the 200-event cap still lets a relay that sends 200 older records first withhold a newer one; records the reader's own eligibility check rejects are its rule). The internal d-tag fetch pages each relay backwards with an inclusive `until`, driven by the events received (kept or dropped), up to 2000 per relay (`MAX_DTAG_CANDIDATES_PER_RELAY`). That defeats a flood of newer or oversized events up to that size, but not 2000 or more newer events on every relay, or a full page of events sharing exactly the genuine event's `created_at` (the relay's page size: 200 if it honours keytr's `limit`, as few as 20 if it caps lower) (NIP-01 cannot page within one second; a crowded second is stepped past, skipping the rest of it), or a relay that answers with fewer than 20 events per query (paging stops at a short page), or a relay slow enough that the pages do not finish within the relay `timeout` (one deadline for all of a relay's pages, 5 s by default; raise it with `relayOptions.timeout`). It takes an optional `author` that adds an `authors` filter, so other authors' events are never fetched; `discover()` and `migrateFromKih()` pass it through. Timers are cleared as soon as a relay sends EOSE.
 
 All accept `RelayOptions` with a configurable `timeout` (milliseconds).
 
@@ -401,11 +405,10 @@ One call, no npub input needed. The result is `{ nsecBytes, npub, pubkey }` — 
    - PRF (32-byte userHandle): targeted PRF assertion (up to a 2nd Safari prompt), `pubkey` set
 2. Fetch event:
    - PRF (has `pubkey`): `fetchKeytrEvents(pubkey, relays)` → match the event whose `d` tag equals the credential ID
-   - KiH (no `pubkey`): `fetchKeytrEventByDTag(base64url(credentialId), relays)`
-3. `decryptNsec({ encryptedBlob, keyMaterial, credentialId, version })` — `version` comes from the event's own `v` tag (`1` for PRF, `3` for KiH)
-4. Derive pubkey from nsec; verify against the event author (integrity check — also guards the KiH `#d` path against cross-author d-tag collisions)
-5. Zero out `keyMaterial` via `safeZero()` (in `finally` block)
-6. Return `{ nsecBytes, npub, pubkey }`
+   - KiH (no `pubkey`): `fetchKeytrEventsByDTag(base64url(credentialId), relays)` — every event under that d-tag, from any author
+3. Sort the candidates newest first, then for each in turn: parse, `decryptNsec({ encryptedBlob, keyMaterial, credentialId, version })` (`version` from the event's own `v` tag: `1` for PRF, `3` for KiH), derive the pubkey, and require it to equal the event author. An event with no author pubkey is refused (fail-closed). Any failure moves on to the next candidate, so a forged, poisoned or re-signed event under the same d-tag cannot block the genuine one; if all fail, the single error, or a `KeytrError` aggregating all of them, is thrown
+4. Zero out `keyMaterial` via `safeZero()` (in `finally` block)
+5. Return `{ nsecBytes, npub, pubkey }`
 
 There is no `discoverAndLogin()` export.
 
@@ -421,14 +424,16 @@ const { nsecBytes, npub } = await loginWithKeytr(events)
 Accepts an **array** of kind:31777 events. Tries each event in order until a matching passkey succeeds. Each event is dispatched by its `v` tag, so this handles both PRF and legacy KiH credentials:
 
 1. For each event:
-   a. `parseKeytrEvent(event)` → extract credential ID, rpId, blob, `version`
-   b. Pick the authenticate function by version: `authenticatePasskey` (PRF, `v=1`) or `kihAuthenticatePasskey` (legacy KiH, `v=3`). A custom `strategy` argument overrides this dispatch.
-   c. Authenticate → 32-byte `keyMaterial` (triggers biometric)
-   d. If the authenticator rejects (no matching credential), skip to the next event
-   e. `decryptNsec({ encryptedBlob, keyMaterial, credentialId, version })` → 32-byte nsec
-   f. Zero out `keyMaterial` via `safeZero()` (in `finally` block)
-   g. Return `{ nsecBytes, npub }`
-2. If no event succeeds, throw `WebAuthnError`
+   a. Skip it unless it is kind 31777
+   b. Verify its NIP-01 id and signature (`verifyEvent` on a fresh copy of the NIP-01 fields, so a cached verification mark from `finalizeEvent` cannot vouch for an altered event). Skipped only with `{ skipEventVerification: true }`
+   c. Require an author `pubkey`, then `parseKeytrEvent(event)` (strict: one `d`/`rp`/`v` tag, `v` required) → credential ID, rpId, blob, `version`
+   d. Pick the authenticate function by version: `authenticatePasskey` (PRF, `v=1`) or `kihAuthenticatePasskey` (legacy KiH, `v=3`). A custom `strategy` overrides this dispatch.
+   e. Authenticate → 32-byte `keyMaterial` (triggers biometric)
+   f. `decryptNsec({ encryptedBlob, keyMaterial, credentialId, version })` → 32-byte nsec, which must be the event author's key
+   g. Zero out `keyMaterial` via `safeZero()` (in `finally` block)
+   h. Return `{ nsecBytes, npub }`
+   Any failure in b–f (signature, parse, cancelled ceremony, `BlobParseError`, `DecryptionError`, author mismatch) skips to the next event.
+2. If no event succeeds, throw `WebAuthnError`; its `cause` is an `AggregateError` of every per-event failure
 
 This flow is useful when the client already knows the pubkey (e.g., from localStorage or a URL parameter).
 
@@ -867,7 +872,7 @@ src/
 ├── nostr/
 │   ├── keys.ts           — nsec/npub encode/decode
 │   ├── event.ts          — build/parse kind:31777 (v=1 PRF, v=3 KiH) + buildKeytrDeletionEvent()
-│   └── relay.ts          — publish/fetch events + fetchKeytrEventByDTag()
+│   └── relay.ts          — publish/fetch events (bounded) + d-tag candidate fetch
 └── fallback/
     └── password.ts       — disabled password encryption
 ```

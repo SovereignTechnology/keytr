@@ -9,10 +9,10 @@ import { discoverPasskey } from './webauthn/authenticate.js'
 import { registerPasskey } from './webauthn/register.js'
 import { signalUnknownCredential } from './webauthn/signal.js'
 import { encryptNsec } from './crypto/encrypt.js'
-import { decryptNsec } from './crypto/decrypt.js'
-import { buildKeytrEvent, buildKeytrDeletionEvent, parseKeytrEvent } from './nostr/event.js'
-import { fetchKeytrEventByDTag, publishKeytrEvent } from './nostr/relay.js'
-import { nsecToHexPubkey, nsecToNpub } from './nostr/keys.js'
+import { buildKeytrEvent, buildKeytrDeletionEvent } from './nostr/event.js'
+import { fetchKeytrEventsByDTag, publishKeytrEvent } from './nostr/relay.js'
+import { openFirstCandidate, assertAuthorHint } from './candidates.js'
+import { nsecToNpub } from './nostr/keys.js'
 import { safeZero } from './crypto/builtins.js'
 
 /** Options for migrating a legacy KiH credential to PRF */
@@ -37,6 +37,12 @@ export interface MigrateOptions {
   mediation?: DiscoverOptions['mediation']
   /** Relay operation options (timeout) */
   relayOptions?: RelayOptions
+  /**
+   * Hex pubkey of the account, when the app already knows it. The old event is
+   * then fetched from this author only, so other authors' events under the
+   * same d-tag (including a flood of them) are never fetched.
+   */
+  author?: string
   /** kind:5 deletion reason (content). */
   deletionReason?: string
   /** Signal the old KiH credential as unknown after migrating. Defaults to true. */
@@ -68,9 +74,11 @@ const DEFAULT_DELETION_REASON = 'Migrated keytr credential from KiH (v3) to PRF 
  * Migrate an existing legacy KiH credential to PRF.
  *
  * Flow (with the two load-bearing invariants):
- *   1. Discoverable login with the existing KiH passkey → decrypt the nsec.
- *   2. Verify the decrypted pubkey matches the old event author (mandatory —
- *      d-tag lookups are cross-author).
+ *   1. Discoverable login with the existing KiH passkey.
+ *   2. Fetch every kind:31777 event under its d-tag (d-tag lookups are
+ *      cross-author) and decrypt each, newest first, until one is a v=3
+ *      event whose decrypted key is its author (mandatory, fail-closed).
+ *      A forged or poisoned event under the same d-tag is skipped.
  *   3. Register a NEW PRF passkey for the same nsec.
  *   4. Encrypt under PRF (v=1), sign, and publish the new event. This must
  *      succeed on at least one relay BEFORE anything is deleted.
@@ -82,6 +90,7 @@ const DEFAULT_DELETION_REASON = 'Migrated keytr credential from KiH (v3) to PRF 
  * PrfNotSupportedError (before any deletion) if the authenticator lacks PRF.
  */
 export async function migrateFromKih(options: MigrateOptions): Promise<MigrateResult> {
+  assertAuthorHint(options.author) // before the passkey prompt
   const rpId = options.rpId ?? DEFAULT_RP_ID
   const relayOptions = options.relayOptions
 
@@ -101,43 +110,36 @@ export async function migrateFromKih(options: MigrateOptions): Promise<MigrateRe
   const oldCredentialId = discovered.credentialId
   const oldDTag = base64url.encode(oldCredentialId)
 
-  // 2. Fetch + decrypt the old KiH event.
-  const oldEvent = await fetchKeytrEventByDTag(oldDTag, options.relays, relayOptions)
-  if (!oldEvent) {
-    safeZero(discovered.keyMaterial)
-    throw new KeytrError(`No keytr event found for credential ${oldDTag}`)
-  }
-
-  const oldParsed = parseKeytrEvent(oldEvent)
-  if (oldParsed.version !== KEYTR_KIH_VERSION) {
-    safeZero(discovered.keyMaterial)
-    throw new KeytrError(
-      `Event ${oldDTag} is version ${oldParsed.version}, not a legacy KiH (v${KEYTR_KIH_VERSION}) event`
-    )
-  }
-
-  let nsecBytes: Uint8Array
+  // 2. Fetch every event under the old d-tag (any author) and open the first
+  //    one that is a v=3 event, decrypts, and is owned by the decrypted key.
+  //    Anyone can publish a newer event with the same d-tag, so the newest is
+  //    not trusted on its own: it is tried first, then the next, and so on.
+  let opened: ReturnType<typeof openFirstCandidate<Event>>
   try {
-    nsecBytes = decryptNsec({
-      encryptedBlob: oldParsed.encryptedBlob,
+    const candidates = await fetchKeytrEventsByDTag(oldDTag, options.relays, relayOptions, options.author)
+    if (candidates.length === 0) {
+      throw new KeytrError(`No keytr event found for credential ${oldDTag}`)
+    }
+    opened = openFirstCandidate(candidates, {
       keyMaterial: discovered.keyMaterial,
       credentialId: oldCredentialId,
-      version: KEYTR_KIH_VERSION,
+      label: `credential ${oldDTag}`,
+      checkVersion: (parsed) => {
+        if (parsed.version !== KEYTR_KIH_VERSION) {
+          throw new KeytrError(
+            `Event ${oldDTag} is version ${parsed.version}, not a legacy KiH (v${KEYTR_KIH_VERSION}) event`
+          )
+        }
+      },
     })
   } finally {
     safeZero(discovered.keyMaterial)
   }
 
-  const pubkey = nsecToHexPubkey(nsecBytes)
+  // Mandatory integrity check (done in openFirstCandidate, fail-closed): the
+  // decrypted key owns oldEvent. An event with no pubkey is never accepted.
+  const { event: oldEvent, parsed: oldParsed, nsecBytes, pubkey } = opened
   const npub = nsecToNpub(nsecBytes)
-
-  // Mandatory integrity check: the decrypted key must own the old event.
-  if (oldEvent.pubkey && oldEvent.pubkey !== pubkey) {
-    safeZero(nsecBytes)
-    throw new KeytrError(
-      'Decrypted nsec does not match event author pubkey — possible tampering; migration aborted'
-    )
-  }
 
   // 3. Register a new PRF passkey for the same nsec.
   let newBundle: KeytrBundle

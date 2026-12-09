@@ -90,7 +90,7 @@ CREDENTIAL\_ID = The raw WebAuthn credential ID
 
 AAD = concat("keytr", VERSION\_BYTE, CREDENTIAL\_ID)
 
-Where VERSION\_BYTE is `0x01` (PRF mode). The AAD binds the ciphertext to the specific credential and version, preventing cross-credential decryption.
+Where VERSION\_BYTE is `0x01` (PRF mode). The AAD binds the ciphertext to the specific credential and version, preventing cross-credential decryption. The AAD does not include the rpId; it does not need to, because the credential ID and its PRF output are already scoped to the relying party that created the credential, so the blob cannot be opened under another rpId.
 
 CIPHERTEXT = AES-256-GCM(
     key=ENCRYPTION\_KEY,

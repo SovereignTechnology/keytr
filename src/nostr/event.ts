@@ -93,22 +93,85 @@ export interface ParsedKeytrEvent {
   version: number
   algorithm: string
   kdf: string
+  /** Only values WebAuthn defines; unknown transports are dropped, as WebAuthn tells clients to ignore them. */
   transports: string[]
   clientName?: string
 }
 
-/** Parse a kind:31777 event to extract credential info and encrypted blob */
+/** Most tags a kind:31777 event may carry (keytr writes at most 7). */
+export const MAX_KEYTR_EVENT_TAGS = 64
+/** Longest tag element, in UTF-16 units. A 1023-byte WebAuthn credential ID is 1364 base64url chars. */
+export const MAX_KEYTR_TAG_VALUE_LENGTH = 2048
+/** Longest content, in UTF-16 units. A keytr blob is 93 bytes, 124 base64 chars. */
+export const MAX_KEYTR_CONTENT_LENGTH = 4096
+
+/** Tags that carry one value and may appear at most once. Unknown tags are allowed. */
+const SINGLE_TAGS = ['d', 'rp', 'v', 'algo', 'kdf', 'transports', 'client'] as const
+
+/** AuthenticatorTransport values WebAuthn Level 3 defines. */
+const KNOWN_TRANSPORTS: ReadonlySet<string> = new Set(['usb', 'nfc', 'ble', 'smart-card', 'hybrid', 'internal'])
+
+/** A decimal integer 0..255 with no sign, padding, exponent or fraction: the AAD version is one byte. */
+const VERSION = /^(?:0|[1-9]\d{0,2})$/
+
+/**
+ * Parse a kind:31777 event to extract credential info and encrypted blob.
+ *
+ * Only shape is checked here, not authenticity: verify the event's signature
+ * first (loginWithKeytr() does), or take it from fetchKeytrEvents(), whose
+ * relay client verifies every event it delivers.
+ *
+ * Throws KeytrError (never a bare TypeError) when the event is malformed: a
+ * non-array `tags` or tag, a non-string tag element, more than 64 tags, a tag
+ * element over 2048 characters, content over 4096 characters, a duplicated
+ * `d`/`rp`/`v`/`algo`/`kdf`/`transports`/`client` tag, a missing `d`, `rp` or
+ * `v` tag (NIP-K1: `v` is REQUIRED), or a `v` that is not an integer 0..255.
+ */
 export function parseKeytrEvent(event: {
   kind: number
   content: string
   tags: string[][]
 }): ParsedKeytrEvent {
+  if (event === null || typeof event !== 'object') {
+    throw new KeytrError('Event must be an object')
+  }
   if (event.kind !== KEYTR_EVENT_KIND) {
     throw new KeytrError(`Expected kind ${KEYTR_EVENT_KIND}, got ${event.kind}`)
   }
+  if (typeof event.content !== 'string') {
+    throw new KeytrError('Event content must be a string')
+  }
+  if (event.content.length > MAX_KEYTR_CONTENT_LENGTH) {
+    throw new KeytrError(`Event content longer than ${MAX_KEYTR_CONTENT_LENGTH} characters`)
+  }
 
-  const getTag = (name: string): string | undefined =>
-    event.tags.find(t => t[0] === name)?.[1]
+  const tags: unknown = event.tags
+  if (!Array.isArray(tags)) {
+    throw new KeytrError('Event tags must be an array')
+  }
+  if (tags.length > MAX_KEYTR_EVENT_TAGS) {
+    throw new KeytrError(`Event has more than ${MAX_KEYTR_EVENT_TAGS} tags`)
+  }
+  for (const tag of tags) {
+    if (!Array.isArray(tag) || tag.length === 0) {
+      throw new KeytrError('Each event tag must be a non-empty array')
+    }
+    for (const value of tag) {
+      if (typeof value !== 'string') throw new KeytrError('Event tag elements must be strings')
+      if (value.length > MAX_KEYTR_TAG_VALUE_LENGTH) {
+        throw new KeytrError(`Event tag element longer than ${MAX_KEYTR_TAG_VALUE_LENGTH} characters`)
+      }
+    }
+  }
+  const checked = tags as string[][]
+
+  const single = new Map<string, string[]>()
+  for (const name of SINGLE_TAGS) {
+    const found = checked.filter(t => t[0] === name)
+    if (found.length > 1) throw new KeytrError(`Duplicate "${name}" tag`)
+    if (found.length === 1) single.set(name, found[0])
+  }
+  const getTag = (name: (typeof SINGLE_TAGS)[number]): string | undefined => single.get(name)?.[1]
 
   const credentialIdBase64url = getTag('d')
   if (!credentialIdBase64url) {
@@ -120,12 +183,19 @@ export function parseKeytrEvent(event: {
     throw new KeytrError('Missing "rp" tag')
   }
 
-  const version = parseInt(getTag('v') ?? String(KEYTR_VERSION), 10)
+  const versionText = getTag('v')
+  if (versionText === undefined) {
+    throw new KeytrError('Missing "v" tag (version)')
+  }
+  if (!VERSION.test(versionText) || Number(versionText) > 255) {
+    throw new KeytrError(`Invalid "v" tag: ${JSON.stringify(versionText.slice(0, 16))}`)
+  }
+  const version = Number(versionText)
   const algorithm = getTag('algo') ?? 'aes-256-gcm'
   const kdf = getTag('kdf') ?? 'hkdf-sha256'
 
-  const transportsTag = event.tags.find(t => t[0] === 'transports')
-  const transports = transportsTag ? transportsTag.slice(1) : []
+  const transportsTag = single.get('transports')
+  const transports = transportsTag ? transportsTag.slice(1).filter(t => KNOWN_TRANSPORTS.has(t)) : []
 
   const clientName = getTag('client')
 
