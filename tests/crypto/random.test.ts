@@ -67,6 +67,25 @@ describe('captured CSPRNG (F7)', () => {
     expect(bytes).toEqual(new Uint8Array(65536 * 2 + 10).fill(0x42))
   })
 
+  it('a Math.min hooked after import cannot shrink the chunks to nothing', async () => {
+    const fill = vi.fn((a: Uint8Array) => a.fill(0x42))
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { getRandomValues: fill },
+      configurable: true,
+    })
+    const { randomBytes } = await import('../../src/crypto/random.js')
+    const originalMin = Math.min
+    let bytes: Uint8Array
+    try {
+      Math.min = () => 0
+      bytes = randomBytes(65536 + 10)
+    } finally {
+      Math.min = originalMin
+    }
+    expect(fill.mock.calls.map(([view]) => view.length)).toEqual([65536, 10])
+    expect(bytes).toEqual(new Uint8Array(65536 + 10).fill(0x42))
+  })
+
   it('importing without Web Crypto does not throw; it falls back to the call-time lookup', async () => {
     vi.resetModules()
     Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true })

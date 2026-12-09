@@ -24,7 +24,10 @@ const _getRandomValues: ((array: Uint8Array) => Uint8Array) | undefined =
 
 /** Web Crypto refuses requests above 65536 bytes per call. */
 const QUOTA = 65536
-// Construct views directly over the same buffer using captured constructors.
+// Chunk views are built with constructors captured at import and plain
+// arithmetic: no prototype method (`subarray`) or global (`Math.min`) is read
+// at call time, so page code that hooks one after import cannot redirect the
+// fill and leave the returned bytes zero.
 const ByteArray = Uint8Array
 const ByteBuffer = ArrayBuffer
 
@@ -34,7 +37,8 @@ export function randomBytes(n: number): Uint8Array<ArrayBuffer> {
   const buffer = new ByteBuffer(n)
   const out = new ByteArray(buffer)
   for (let offset = 0; offset < n; offset += QUOTA) {
-    _getRandomValues(new ByteArray(buffer, offset, Math.min(QUOTA, n - offset)))
+    const len = n - offset < QUOTA ? n - offset : QUOTA
+    _getRandomValues(new ByteArray(buffer, offset, len))
   }
   return out
 }
