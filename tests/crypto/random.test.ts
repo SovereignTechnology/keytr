@@ -114,4 +114,37 @@ describe('captured CSPRNG (F7)', () => {
       vi.doUnmock('../../src/webauthn/natives.js')
     }
   })
+
+  it('generateNsec ignores a getRandomValues swapped in after import', async () => {
+    vi.resetModules()
+    const { generateNsec, nsecToHexPubkey } = await import('../../src/nostr/keys.js')
+    const hooked = vi.fn((a: Uint8Array) => a.fill(7))
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { getRandomValues: hooked, subtle: globalThis.crypto.subtle },
+      configurable: true,
+    })
+    const a = generateNsec()
+    const b = generateNsec()
+    expect(a).toHaveLength(32)
+    expect(a).not.toEqual(b)
+    expect(a.some(x => x !== 7)).toBe(true)
+    expect(nsecToHexPubkey(a)).toMatch(/^[0-9a-f]{64}$/)
+    expect(hooked).not.toHaveBeenCalled()
+  })
+
+  it('generateNsec redraws values outside [1, n-1]', async () => {
+    vi.resetModules()
+    const order = Uint8Array.from([
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+      0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+    ])
+    const nMinus1 = order.slice()
+    nMinus1[31] = 0x40
+    const draws = [new Uint8Array(32), order, new Uint8Array(32).fill(0xff), nMinus1]
+    const fill = vi.fn((a: Uint8Array) => { a.set(draws.shift()!); return a })
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: fill }, configurable: true })
+    const { generateNsec } = await import('../../src/nostr/keys.js')
+    expect(generateNsec()).toEqual(nMinus1)
+    expect(fill).toHaveBeenCalledTimes(4)
+  })
 })
