@@ -207,8 +207,9 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits | null
  * the oldest one received so far (`until`, inclusive, so same-second events
  * are not skipped; duplicates are dropped). Paging is driven by what the
  * relay sent, not by what was kept, so a page of oversized events does not
- * end it. Stops at a short page, a page with nothing new, `maxReceived`
- * events received, or the deadline.
+ * end it. A second with more events than one page is stepped past, skipping
+ * the rest of it. Stops at a short page, a page with nothing new (other than
+ * such a second), `maxReceived` events received, or the deadline.
  */
 async function collectPaged(
   relay: Relay,
@@ -225,6 +226,7 @@ async function collectPaged(
   while (seen.size < maxReceived) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
+    const requestedUntil = until
     const pageFilters = filters.map(f => (until === undefined
       ? { ...f, limit: MAX_EVENTS_PER_RELAY }
       : { ...f, limit: MAX_EVENTS_PER_RELAY, until }))
@@ -242,7 +244,20 @@ async function collectPaged(
       keptIds.add(evt.id)
       kept.push(evt)
     }
-    if (fresh === 0 || page.received.length < MIN_FULL_PAGE) break
+    if (fresh === 0) {
+      // A full page entirely at the requested second, all seen before: that
+      // second holds more events than one page and NIP-01 cannot page within
+      // it. Step to the second before; the rest of that second is skipped.
+      // Seen events cannot match a lower `until`, so this repeats at most
+      // once per distinct timestamp already seen.
+      const saturated = requestedUntil !== undefined &&
+        page.received.length >= MIN_FULL_PAGE &&
+        page.received.every(e => e.created_at === requestedUntil)
+      if (!saturated) break
+      until = requestedUntil - 1
+      continue
+    }
+    if (page.received.length < MIN_FULL_PAGE) break
   }
   return kept
 }

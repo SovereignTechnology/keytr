@@ -255,4 +255,18 @@ describe('relay flood handling (mocked relay, faithful filtering)', () => {
     // Inclusive `until` re-sends one boundary event per page, so 199 new per page after the first.
     expect(Relay.subscriptions).toBe(Math.ceil((MAX_DTAG_CANDIDATES_PER_RELAY - 1) / (MAX_EVENTS_PER_RELAY - 1)))
   })
+
+  it('steps past a second holding more events than one page, to the older genuine event (F6)', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const victim = finalizeEvent(
+      { kind: 31777, created_at: now - 3600, tags: [['d', 'SECOND'], ['rp', 'keytr.org'], ['v', '3']], content: 'dmVjdGlt' },
+      generateSecretKey(),
+    )
+    const sameSecond = dTagFlood('SECOND', MAX_EVENTS_PER_RELAY + 50, now).map(e => ({ ...e, created_at: now - 60 }))
+    const { Relay } = await import('nostr-tools/relay') as any
+    Relay.flood = [victim, ...sameSecond]
+    const all = await fetchKeytrEventsByDTag('SECOND', ['wss://mock.example'])
+    expect(all.at(-1)!.id).toBe(victim.id)
+    expect(all).toHaveLength(MAX_EVENTS_PER_RELAY + 1) // the rest of the crowded second is skipped
+  })
 })
