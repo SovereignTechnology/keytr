@@ -57,14 +57,22 @@ export const MAX_KEYTR_TAG_UNITS = 16 * 1024
 const KEYTR_LIMITS: EventLimits = { content: MAX_KEYTR_CONTENT_LENGTH, tags: MAX_KEYTR_EVENT_TAGS, tagUnits: MAX_KEYTR_TAG_UNITS }
 
 /**
- * kinds 31778 and 31779: no size filter. Both queries name the author, and
+ * kinds 31778 and 31779: no size or shape filter. Both queries name the author, and
  * nostr-tools only delivers events that match the filter and carry a valid
  * signature, so every event is one the user signed. Their readers treat the
  * newest record as authoritative and refuse a malformed newest one rather
  * than fall back to an older copy (rollback protection); dropping an
- * oversized newest event here would hide it from that check.
+ * oversized or oddly tagged newest event here would hide it from that check.
+ * The per-relay cap still applies: a relay that sends 200 older records
+ * before a newer one can still withhold it, as any relay can.
  */
-const AUTHOR_SIGNED_ONLY: EventLimits = { content: Infinity, tags: Infinity, tagUnits: Infinity }
+const AUTHOR_SIGNED_ONLY = null
+
+/** True when `evt` fits `limits`; `null` (author-signed queries) keeps every event, whatever its shape. */
+function withinLimits(evt: Event, limits: EventLimits | null): boolean {
+  if (limits === null) return true
+  return typeof evt.content === 'string' && evt.content.length <= limits.content && hasBoundedTags(evt.tags, limits)
+}
 
 function hasBoundedTags(tags: unknown, limits: EventLimits): boolean {
   if (!Array.isArray(tags) || tags.length > limits.tags) return false
@@ -157,7 +165,7 @@ interface Page {
  * (kept or not), or the deadline. Events over `limits` are dropped, but still
  * counted, so a page of oversized events is not mistaken for the end.
  */
-function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeout: number): Promise<Page> {
+function collectPage(relay: Relay, filters: Filter[], limits: EventLimits | null, timeout: number): Promise<Page> {
   return new Promise<Page>((resolve) => {
     const collected: Event[] = []
     const received: Page['received'] = []
@@ -178,7 +186,7 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeo
         onevent(evt) {
           if (done) return
           received.push({ id: evt.id, created_at: evt.created_at })
-          if (typeof evt.content === 'string' && evt.content.length <= limits.content && hasBoundedTags(evt.tags, limits)) {
+          if (withinLimits(evt, limits)) {
             collected.push(evt)
           }
           if (received.length >= MAX_EVENTS_PER_RELAY) finish()
@@ -205,7 +213,7 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits, timeo
 async function collectPaged(
   relay: Relay,
   filters: Filter[],
-  limits: EventLimits,
+  limits: EventLimits | null,
   timeout: number,
   maxReceived: number
 ): Promise<Event[]> {
@@ -254,7 +262,7 @@ async function fetchEvents(
   filters: Filter[],
   relayUrls: string[],
   options: RelayOptions | undefined,
-  limits: EventLimits,
+  limits: EventLimits | null,
   pagedMax?: number
 ): Promise<Event[]> {
   const timeout = options?.timeout ?? 5000

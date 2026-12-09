@@ -177,12 +177,13 @@ describe('fetchKeytrEvents', () => {
     await expect(fetchKeytrEvents(edge.pubkey, ['wss://relay.example'])).resolves.toEqual([edge])
   })
 
-  it.each([31778, 31779] as const)('keeps oversized author-signed kind %i events for the reader\'s rollback check', async (kind) => {
+  it.each([31778, 31779] as const)('keeps oversized or oddly tagged author-signed kind %i events for the reader\'s rollback check', async (kind) => {
     const bigContent = fakeEvent({ kind, id: 'big-content', created_at: 1700000002, content: 'A'.repeat(MAX_EVENT_CONTENT_LENGTH + 1) })
     const manyTags = fakeEvent({ kind, id: 'many-tags', created_at: 1700000001, tags: Array.from({ length: MAX_EVENT_TAGS + 1 }, () => ['x']) })
+    const emptyTag = fakeEvent({ kind, id: 'empty-tag', created_at: 1700000001, tags: [['d', 'x'], []] })
     const older = fakeEvent({ kind, id: 'older', created_at: 1700000000 })
-    relayDelivering([bigContent, manyTags, older])
-    await expect(fetchers[kind](older.pubkey, ['wss://relay.example'])).resolves.toEqual([bigContent, manyTags, older])
+    relayDelivering([bigContent, manyTags, emptyTag, older])
+    await expect(fetchers[kind](older.pubkey, ['wss://relay.example'])).resolves.toEqual([bigContent, manyTags, emptyTag, older])
   })
 
   it('deduplicates events across relays', async () => {
