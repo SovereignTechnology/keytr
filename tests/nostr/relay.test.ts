@@ -186,6 +186,16 @@ describe('fetchKeytrEvents', () => {
     await expect(fetchers[kind](older.pubkey, ['wss://relay.example'])).resolves.toEqual([bigContent, manyTags, emptyTag, older])
   })
 
+  it('passes the relay timeout to nostr-tools as eoseTimeout, so a slow relay is not cut off at 4.4 s', async () => {
+    const subscribe = vi.fn((_filters: unknown, callbacks: { oneose: () => void }) => {
+      callbacks.oneose()
+      return { close: vi.fn() }
+    })
+    mockRelay.connect.mockResolvedValue({ subscribe, close: vi.fn() })
+    await fetchKeytrEvents('deadbeef'.repeat(8), ['wss://relay.example'], { timeout: 12_000 })
+    expect(subscribe.mock.calls[0][1]).toMatchObject({ eoseTimeout: 12_000 })
+  })
+
   it('deduplicates events across relays', async () => {
     const event = fakeEvent()
     const subClose = vi.fn()

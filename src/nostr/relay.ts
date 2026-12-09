@@ -194,6 +194,10 @@ function collectPage(relay: Relay, filters: Filter[], limits: EventLimits | null
         oneose() {
           finish()
         },
+        // nostr-tools otherwise fakes EOSE after 4.4 s, cutting a slow relay
+        // off before `timeout`. Its timer is not cleared by close(); it fires
+        // at most `timeout` later into an already finished page (a no-op).
+        eoseTimeout: timeout,
       }
     )
     // A relay may fire oneose synchronously, before `sub` was assigned.
